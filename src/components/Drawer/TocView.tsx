@@ -27,42 +27,42 @@ export const TocView: React.FC<TocViewProps> = ({
   const displayList = useMemo(() => {
     let list = chapters;
     if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
+      const q = searchQuery.trim().toLowerCase();
       list = chapters.filter((c) => c.title.toLowerCase().includes(q) || String(c.index + 1).includes(q));
     }
     return isReversed ? [...list].reverse() : list;
   }, [chapters, searchQuery, isReversed]);
 
-  // Update container height
   useEffect(() => {
-    if (scrollContainerRef.current) {
-      setContainerHeight(scrollContainerRef.current.clientHeight || 400);
-    }
+    const pane = scrollContainerRef.current;
+    if (!pane) return;
+    const observer = new ResizeObserver(() => setContainerHeight(pane.clientHeight || 400));
+    observer.observe(pane);
+    return () => observer.disconnect();
   }, []);
 
   const handleScroll = useCallback(() => {
-    if (scrollContainerRef.current) {
-      setScrollTop(scrollContainerRef.current.scrollTop);
-    }
+    if (scrollContainerRef.current) setScrollTop(scrollContainerRef.current.scrollTop);
   }, []);
 
-  // Jump smoothly to current chapter
-  const scrollToCurrentChapter = useCallback(() => {
-    if (!scrollContainerRef.current) return;
-    const targetIdx = isReversed
-      ? displayList.length - 1 - currentChapterIndex
-      : currentChapterIndex;
-    if (targetIdx >= 0 && targetIdx < displayList.length) {
-      const targetScroll = Math.max(0, targetIdx * ITEM_HEIGHT - containerHeight / 2 + ITEM_HEIGHT / 2);
-      scrollContainerRef.current.scrollTo({ top: targetScroll, behavior: 'smooth' });
-    }
-  }, [currentChapterIndex, displayList.length, isReversed, containerHeight]);
-
-  // Auto scroll to current chapter on mount
+  // Find the visible index by chapter identity, including filtered and reversed lists.
+  const currentRow = displayList.findIndex(chapter => chapter.index === currentChapterIndex);
+  const locate = (row: number, smooth = false) => {
+    const pane = scrollContainerRef.current;
+    if (!pane || row < 0) return;
+    const top = Math.max(0, row * ITEM_HEIGHT - (pane.clientHeight - ITEM_HEIGHT) / 2);
+    const behavior = smooth && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant';
+    pane.scrollTo({ top, behavior });
+    setScrollTop(pane.scrollTop);
+  };
   useEffect(() => {
-    const timer = setTimeout(scrollToCurrentChapter, 100);
-    return () => clearTimeout(timer);
-  }, []);
+    locate(currentRow);
+  }, [isReversed, currentChapterIndex, chapters, currentRow]);
+
+  const scrollToCurrentChapter = () => {
+    if (!searchQuery) { locate(currentRow, true); return; }
+    setSearchQuery('');
+  };
 
   // Virtual Window Calculation
   const totalCount = displayList.length;
@@ -103,7 +103,7 @@ export const TocView: React.FC<TocViewProps> = ({
     const targetScroll = isReversed
       ? (displayList.length - 1 - targetIndex) * ITEM_HEIGHT
       : targetIndex * ITEM_HEIGHT;
-    scrollContainerRef.current.scrollTo({ top: targetScroll, behavior: 'smooth' });
+    locate(targetScroll / ITEM_HEIGHT, true);
     setShowChunkJump(false);
   };
 
@@ -143,7 +143,7 @@ export const TocView: React.FC<TocViewProps> = ({
         </button>
 
         {/* Fast Segment Jump Menu Toggle */}
-        {chapters.length > 100 && (
+        {chapters.length > 100 && !searchQuery.trim() && (
           <button
             onClick={() => setShowChunkJump(!showChunkJump)}
             className="frosted-btn"
@@ -171,7 +171,7 @@ export const TocView: React.FC<TocViewProps> = ({
       </div>
 
       {/* Segment Fast Jump Drawer / Popover (For 1000+ chapter novels) */}
-      {showChunkJump && (
+      {showChunkJump && !searchQuery.trim() && (
         <div
           className="frosted-panel animate-ios-spring"
           style={{
@@ -234,7 +234,9 @@ export const TocView: React.FC<TocViewProps> = ({
             {visibleItems.map(({ chapter, offsetTop }) => {
               const isCurrent = chapter.index === currentChapterIndex;
               return (
-                <div
+                <button
+                  type="button"
+                  aria-current={isCurrent ? 'true' : undefined}
                   key={chapter.id || chapter.index}
                   onClick={() => onSelectChapter(chapter.index)}
                   style={{
@@ -284,7 +286,7 @@ export const TocView: React.FC<TocViewProps> = ({
                       <span>正在阅读</span>
                     </div>
                   )}
-                </div>
+                </button>
               );
             })}
           </div>

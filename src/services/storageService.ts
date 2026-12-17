@@ -111,11 +111,13 @@ export class StorageService {
     }
   }
 
-  public static saveBooks(books: Book[]): void {
+  public static saveBooks(books: Book[]): boolean {
     try {
       localStorage.setItem(STORAGE_KEYS.BOOKS, JSON.stringify(books));
+      return true;
     } catch (err) {
       console.warn('Failed to save books:', err);
+      return false;
     }
   }
 
@@ -137,6 +139,14 @@ export class StorageService {
       return data ? JSON.parse(data) : [];
     } catch {
       return [];
+    }
+  }
+
+  public static hasSavedOpenTabs(): boolean {
+    try {
+      return Array.isArray(JSON.parse(localStorage.getItem(STORAGE_KEYS.OPEN_TABS) ?? 'null'));
+    } catch {
+      return false;
     }
   }
 
@@ -213,7 +223,7 @@ export class StorageService {
   public static importAllData(jsonStr: string): boolean {
     try {
       const backup = JSON.parse(jsonStr);
-      if (backup.books) this.saveBooks(backup.books);
+      if (backup.books && !this.saveBooks(backup.books)) return false;
       if (backup.sources) this.saveSources(backup.sources);
       if (backup.theme) this.saveThemeConfig(backup.theme);
       if (backup.stealth) this.saveStealthConfig(backup.stealth);

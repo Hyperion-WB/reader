@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Book, BookSource, SearchResultItem } from '../../types/reader';
 import { BookSourceEngine } from '../../services/bookSourceEngine';
+import { enabledSearchSources, searchCompletionMessage } from '../../services/searchPolicy';
 import { Search, Loader2, BookPlus } from 'lucide-react';
 
 interface OnlineSearchViewProps {
@@ -18,31 +19,43 @@ export const OnlineSearchView: React.FC<OnlineSearchViewProps> = ({
   const [loadingBookUrl, setLoadingBookUrl] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>('');
 
-  const engine = new BookSourceEngine(sources);
+  const engine = useMemo(() => new BookSourceEngine(sources), [sources]);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
+  function cancelSearch() {
+    pending.current?.abort();
+    pending.current = null;
+    setIsSearching(false);
+    setStatusMessage('搜索已停止，保留已找到的结果');
+  }
 
   const handleSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!keyword.trim()) return;
 
+    pending.current?.abort();
+    const own = new AbortController();
+    pending.current = own;
     setIsSearching(true);
     setResults([]);
-    setStatusMessage(`正在并发检索 ${sources.filter((s) => s.enabled).length} 个书源...`);
+    const active = enabledSearchSources(sources).length;
+    setStatusMessage(active ? `正在检索 ${active} 个已启用的书源…` : '没有启用可搜索的书源');
+    let answered = 0;
 
     try {
-      const searchResults = await engine.searchAcrossSources(keyword, (streamingResults) => {
-        setResults([...streamingResults]);
-      });
+      const searchResults = await engine.searchAcrossSources(keyword, streaming => {
+        if (pending.current === own) setResults(streaming);
+      }, (_total, completed) => { answered = completed; }, own.signal);
+      if (pending.current !== own) return;
       setResults(searchResults);
-      setStatusMessage(
-        searchResults.length > 0
-          ? `共找到 ${searchResults.length} 条相关结果`
-          : '未找到相关小说，可尝试在书源管理中导入更多 Legado 书源'
-      );
+      setStatusMessage(searchCompletionMessage(active, answered, searchResults.length));
     } catch (err) {
-      console.warn('Search failed:', err);
-      setStatusMessage('搜索出现异常，请检查网络连接或书源配置');
+      if (pending.current === own) setStatusMessage(err instanceof Error ? err.message : '搜索失败，请重试');
     } finally {
-      setIsSearching(false);
+      if (pending.current === own) {
+        pending.current = null;
+        setIsSearching(false);
+      }
     }
   };
 
@@ -113,18 +126,18 @@ export const OnlineSearchView: React.FC<OnlineSearchViewProps> = ({
           />
         </div>
         <button
-          type="submit"
-          disabled={isSearching}
+          type={isSearching ? 'button' : 'submit'}
+          onClick={isSearching ? cancelSearch : undefined}
           className="frosted-btn frosted-btn-primary"
           style={{ padding: '0 16px', minWidth: '78px', borderRadius: '12px', flexShrink: 0 }}
         >
-          {isSearching ? <Loader2 size={14} className="animate-spin" /> : '搜索'}
+          {isSearching ? '停止' : '搜索'}
         </button>
       </form>
 
       {/* Status Bar */}
       {statusMessage && (
-        <div
+        <div role="status"
           style={{
             fontSize: '12px',
             color: 'var(--text-secondary)',

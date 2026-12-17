@@ -41,8 +41,8 @@
 ---
 
 ### 3. 📚 小说与漫画全格式畅读 (Universal Format Engine)
-* **电子书格式**：完整支持 **TXT**（智能分章匹配与编码自适应）、**EPUB**（富文本章节解析）、**Markdown (`.md`)**。
-* **漫画图集支持**：支持直接拖入 **ZIP / CBZ / CBR 漫画压缩包**，自动提取图片并按自然文件名序号排序，以 **高清画卷连续流 (Webtoon Scroll)** 呈现，封面自动提取第一页。
+* **电子书格式**：支持 **TXT**（智能分章与常见编码）、**EPUB**（按书籍顺序读取正文）、**Markdown（.md / .markdown）**。
+* **漫画图集支持**：支持直接拖入 **ZIP / CBZ 漫画压缩包**，自动提取图片并按自然文件名序号排序，以 **高清画卷连续流 (Webtoon Scroll)** 呈现，封面自动提取第一页。
 
 ---
 
@@ -95,8 +95,10 @@
 
 本项目基于 **Tauri 2.0 + React 18 + TypeScript + Vite + Tailwind CSS** 构建。
 
+ZIP/CBZ 漫画包不等于 RAR/CBR。后两者请先解压、再将图片压成 ZIP。TXT/Markdown 导入上限 24 MiB，EPUB/漫画压缩包上限 96 MiB。当前本机书架可用存储空间可能更小，存不下时会提示并保留原书架。字体优先使用设备已安装字体或用户添加的字体；本地阅读启动不依赖字体 CDN。
+
 ### 环境依赖
-- [Node.js](https://nodejs.org/) (v18+)
+- [Node.js](https://nodejs.org/) (v22.16+)
 - [Rust & Cargo](https://www.rust-lang.org/)
 - Windows C++ Build Tools (针对 Windows 桌面编译)
 
@@ -107,12 +109,15 @@ git clone https://github.com/Hyperion-WB/reader.git
 cd reader
 
 # 2. 安装前端依赖
-npm install
+npm ci
 
-# 3. 启动 Vite 开发服务器 (支持浏览器热重载预览)
+# 3. 运行测试
+npm test
+
+# 4. 启动 Vite 开发服务器 (支持浏览器热重载预览)
 npm run dev
 
-# 4. 启动 Tauri 桌面应用进行调试
+# 5. 启动 Tauri 桌面应用进行调试
 npm run tauri dev
 ```
 

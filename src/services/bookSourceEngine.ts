@@ -1,6 +1,6 @@
 import { BookSource, Chapter, SearchResultItem } from '../types/reader';
 import { universalFetch, decodeResponseText } from './tauriBridge';
-import { DEFAULT_BOOK_SOURCES } from './defaultSources';
+import { enabledSearchSources } from './searchPolicy';
 
 export class BookSourceEngine {
   private sources: BookSource[] = [];
@@ -167,25 +167,21 @@ export class BookSourceEngine {
   // Multi-source Parallel Search Aggregator with streaming callback & per-source timeout
   public async searchAcrossSources(
     keyword: string,
-    onProgress?: (results: SearchResultItem[]) => void
+    onProgress?: (results: SearchResultItem[]) => void,
+    onFinish?: (total: number, completed: number) => void,
+    signal?: AbortSignal
   ): Promise<SearchResultItem[]> {
     const cleanKeyword = keyword.trim();
     if (!cleanKeyword) return [];
 
-    const userEnabled = this.sources.filter((s) => s.enabled && s.rule?.searchUrl);
-    const combinedSourcesMap = new Map<string, BookSource>();
-    userEnabled.forEach((s) => combinedSourcesMap.set(s.url || s.id, s));
-    DEFAULT_BOOK_SOURCES.forEach((s) => {
-      if (!combinedSourcesMap.has(s.url || s.id)) {
-        combinedSourcesMap.set(s.url || s.id, s);
-      }
-    });
-    const candidateSources = Array.from(combinedSourcesMap.values());
-
+    const candidateSources = enabledSearchSources(this.sources);
+    if (!candidateSources.length) throw new Error('未启用可搜索的书源。请先在书源管理中启用或导入书源。');
+    signal?.throwIfAborted();
     const aggregatedResults: SearchResultItem[] = [];
     const seenTitles = new Set<string>();
-
-    const searchPromises = candidateSources.map(async (source) => {
+    let completed = 0;
+    const searchSource = async (source: BookSource) => {
+      if (signal?.aborted) return;
       try {
         let rawSearchRule = source.rule?.searchUrl || '';
         if (!rawSearchRule) return;
@@ -242,20 +238,26 @@ export class BookSourceEngine {
         // Resolve relative URL
         targetUrl = BookSourceEngine.resolveUrl(targetUrl, source.url);
 
-        // Fetch with 8s timeout limit
+        // Apply the timeout to the headers AND the body; aborting is forwarded to each source.
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 8000);
-
-        const response = await universalFetch(targetUrl, {
-          method,
-          headers: requestHeaders,
-          body: requestBody,
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-
-        const responseText = await decodeResponseText(response);
-        if (!responseText || responseText.trim().length === 0) return;
+        const cancel = () => controller.abort();
+        signal?.addEventListener('abort', cancel, { once: true });
+        if (signal?.aborted) cancel();
+        const timeoutId = setTimeout(cancel, 8000);
+        let responseText: string;
+        try {
+          const response = await universalFetch(targetUrl, {
+            method, headers: requestHeaders, body: requestBody, signal: controller.signal,
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          responseText = await decodeResponseText(response);
+          controller.signal.throwIfAborted();
+          completed++;
+        } finally {
+          clearTimeout(timeoutId);
+          signal?.removeEventListener('abort', cancel);
+        }
+        if (!responseText.trim()) return;
 
         const sourceResults: SearchResultItem[] = [];
 
@@ -491,15 +493,21 @@ export class BookSourceEngine {
           });
         }
 
-        if (sourceResults.length > 0 && onProgress) {
+        if (sourceResults.length > 0 && onProgress && !signal?.aborted) {
           onProgress([...aggregatedResults]);
         }
-      } catch (err) {
-        // Silently skip source network errors
+      } catch {
+        // Other sources can still succeed when one is offline.
       }
-    });
-
-    await Promise.allSettled(searchPromises);
+    };
+    const pool = Math.min(6, candidateSources.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: pool }, async () => {
+      while (!signal?.aborted && next < candidateSources.length) await searchSource(candidateSources[next++]);
+    }));
+    signal?.throwIfAborted();
+    if (!completed) throw new Error('所有已启用的书源均未响应。请检查网络或稍后重试。');
+    onFinish?.(candidateSources.length, completed);
     return aggregatedResults;
   }
 

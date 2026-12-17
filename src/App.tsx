@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Book,
   Chapter,
@@ -9,6 +9,7 @@ import {
   ThemeConfig
 } from './types/reader';
 import { StorageService } from './services/storageService';
+import { clampReadingProgress, isChapterIndex } from './services/readingPosition';
 import { FloatingTabBar } from './components/FloatingTabBar';
 import { MainReader } from './components/MainReader';
 import { GlassDrawer } from './components/GlassDrawer';
@@ -29,14 +30,7 @@ import {
   registerBossKeyShortcut,
   windowControls
 } from './services/tauriBridge';
-import {
-  parseEpubFile,
-  parseTxtFile,
-  parseComicArchive,
-  parseMarkdownFile,
-  parseUniversalLocalFile,
-  decodeSmartText
-} from './services/localFileParser';
+import { parseUniversalLocalFile } from './services/localFileParser';
 import { Upload, Plus } from 'lucide-react';
 import { CuteAppIcon } from './components/CuteAppIcon';
 import { WindowResizeHandles } from './components/WindowResizeHandles';
@@ -57,18 +51,15 @@ export default function App() {
       return false;
     }
   });
+  const [openTabIds, setOpenTabIds] = useState<string[]>(() => {
+    const saved = StorageService.getOpenTabs().filter((id) => books.some((book) => book.id === id));
+    return StorageService.hasSavedOpenTabs() ? [...new Set(saved)] : books.slice(0, 1).map((book) => book.id);
+  });
   const [activeBookId, setActiveBookId] = useState<string | null>(() => {
     const saved = StorageService.getActiveBookId();
-    if (saved) return saved;
-    const initialBooks = StorageService.getBooks();
-    return initialBooks.length > 0 ? initialBooks[0].id : null;
+    return saved && openTabIds.includes(saved) ? saved : openTabIds[0] ?? null;
   });
-  const [openTabIds, setOpenTabIds] = useState<string[]>(() => {
-    const saved = StorageService.getOpenTabs();
-    if (saved.length > 0) return saved;
-    const initialBooks = StorageService.getBooks();
-    return initialBooks.length > 0 ? [initialBooks[0].id] : [];
-  });
+  const [seekRevision, setSeekRevision] = useState(0);
 
   const [themeConfig, setThemeConfig] = useState<ThemeConfig>(() => StorageService.getThemeConfig());
   const [stealthConfig, setStealthConfig] = useState<StealthConfig>(() =>
@@ -79,6 +70,7 @@ export default function App() {
 
   // UI Transient States
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [drawerSearchRequest, setDrawerSearchRequest] = useState(0);
   const [chameleonMode, setChameleonMode] = useState<ChameleonModeType>('none');
   const [isMouseFaded, setIsMouseFaded] = useState(false);
   const [isBossHidden, setIsBossHidden] = useState(false);
@@ -91,15 +83,21 @@ export default function App() {
       : undefined;
 
   // Sync to Storage on changes
+  const latestBooks = useRef(books);
   useEffect(() => {
-    const timer = setTimeout(() => {
-      StorageService.saveBooks(books);
-    }, 800);
+    latestBooks.current = books;
+    const timer = setTimeout(() => StorageService.saveBooks(latestBooks.current), 800);
     return () => clearTimeout(timer);
   }, [books]);
 
+  const flushBooks = useCallback(() => StorageService.saveBooks(latestBooks.current), []);
   useEffect(() => {
-    if (activeBookId) StorageService.saveActiveBookId(activeBookId);
+    window.addEventListener('pagehide', flushBooks);
+    return () => window.removeEventListener('pagehide', flushBooks);
+  }, [flushBooks]);
+
+  useEffect(() => {
+    StorageService.saveActiveBookId(activeBookId);
   }, [activeBookId]);
 
   useEffect(() => {
@@ -172,6 +170,7 @@ export default function App() {
   // Global Keyboard Shortcuts
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       // Toggle Menu Drawer on Alt+M
       if (e.altKey && (e.key === 'm' || e.key === 'M')) {
         e.preventDefault();
@@ -220,10 +219,10 @@ export default function App() {
         setShowShortcutsModal((prev) => !prev);
       }
       // Chapter Navigation Shortcuts: [ and ]
-      else if (e.key === '[' && !['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) {
+      else if (chameleonMode !== 'none' && e.key === '[' && !['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) {
         e.preventDefault();
         handlePrevChapter();
-      } else if (e.key === ']' && !['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) {
+      } else if (chameleonMode !== 'none' && e.key === ']' && !['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) {
         e.preventDefault();
         handleNextChapter();
       }
@@ -231,10 +230,11 @@ export default function App() {
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [stealthConfig, handleBossKeyTrigger]);
+  }, [stealthConfig, handleBossKeyTrigger, chameleonMode, activeBookId, activeBook?.currentChapterIndex, activeBook?.chapters.length]);
 
   // Window Close Behavior (Tray vs Exit)
   const handleRequestClose = () => {
+    flushBooks();
     const action = localStorage.getItem('liquid_reader_close_action') || 'ask';
     if (action === 'tray') {
       windowControls.hide();
@@ -246,6 +246,7 @@ export default function App() {
   };
 
   const handleConfirmClose = (action: 'tray' | 'exit', remember: boolean) => {
+    flushBooks();
     if (remember) {
       localStorage.setItem('liquid_reader_close_action', action);
     }
@@ -278,22 +279,27 @@ export default function App() {
     }
   };
 
-  const handleAddBookToShelf = (newBook: Book) => {
-    setBooks((prev) => {
-      const exists = prev.find((b) => b.id === newBook.id || (b.title === newBook.title && b.author === newBook.author));
-      if (exists) {
-        setActiveBookId(exists.id);
-        if (!openTabIds.includes(exists.id)) {
-          setOpenTabIds((tabs) => [...tabs, exists.id]);
-        }
-        return prev;
-      }
-      setActiveBookId(newBook.id);
-      if (!openTabIds.includes(newBook.id)) {
-        setOpenTabIds((tabs) => [...tabs, newBook.id]);
-      }
-      return [newBook, ...prev];
-    });
+  const handleAddBookToShelf = (newBook: Book): boolean => {
+    const current = latestBooks.current;
+    const existing = current.find((book) =>
+      book.id === newBook.id || (book.title === newBook.title && book.author === newBook.author)
+    );
+    if (existing) {
+      handleSelectBook(existing.id);
+      return true;
+    }
+
+    // Commit the import to disk before changing visible state, so quota errors
+    // cannot show a book that then silently disappears on restart.
+    const next = [newBook, ...current];
+    if (!StorageService.saveBooks(next)) {
+      alert('本机书架存储空间不足或不可写，本次未导入。已有书籍不受影响。请先备份，再清理不需要的书籍或尝试导入更小的文件。');
+      return false;
+    }
+    latestBooks.current = next;
+    setBooks(next);
+    handleSelectBook(newBook.id);
+    return true;
   };
 
   const handleDeleteBook = (id: string) => {
@@ -305,20 +311,17 @@ export default function App() {
     }
   };
 
+  const updateBookPosition = (id: string, chapterIndex: number, progressPercent: number) => {
+    const progress = clampReadingProgress(progressPercent);
+    setBooks((prev) => prev.map((book) => {
+      if (book.id !== id || !isChapterIndex(chapterIndex, book.chapters.length)) return book;
+      if (book.currentChapterIndex === chapterIndex && book.currentProgressPercent === progress) return book;
+      return { ...book, currentChapterIndex: chapterIndex, currentProgressPercent: progress, lastReadTime: Date.now() };
+    }));
+  };
+
   const handleUpdateBookProgress = (chapterIndex: number, progressPercent: number) => {
-    if (!activeBookId) return;
-    setBooks((prev) =>
-      prev.map((b) =>
-        b.id === activeBookId
-          ? {
-              ...b,
-              currentChapterIndex: chapterIndex,
-              currentProgressPercent: progressPercent,
-              lastReadTime: Date.now()
-            }
-          : b
-      )
-    );
+    if (activeBookId) updateBookPosition(activeBookId, chapterIndex, progressPercent);
   };
 
   const handleNextChapter = () => {
@@ -340,38 +343,23 @@ export default function App() {
   const handleJumpChapter = (index: number) => {
     if (!activeBook) return;
     if (index >= 0 && index < activeBook.chapters.length) {
+      if (index === activeBook.currentChapterIndex) setSeekRevision((value) => value + 1);
       handleUpdateBookProgress(index, 0);
     }
   };
 
-  // Local File Import Dialog (TXT / EPUB / MD / CBZ / ZIP Comic)
+  // Send native and browser files through the same format validation and parser.
   const handleImportLocalFile = async () => {
     try {
       const filePath = await openLocalFileDialog([
-        { name: '小说与漫画书籍 (*.txt, *.epub, *.md, *.cbz, *.zip, *.cbr)', extensions: ['txt', 'epub', 'md', 'cbz', 'zip', 'cbr'] }
+        { name: '小说与漫画书籍', extensions: ['txt', 'text', 'epub', 'md', 'markdown', 'cbz', 'zip'] }
       ]);
+      if (!filePath) return;
 
-      if (filePath) {
-        const fileName = filePath.split(/[/\\]/).pop() || '未命名书籍';
-        const lowerName = fileName.toLowerCase();
-        let importedBook: Book;
-        if (lowerName.endsWith('.epub')) {
-          const buffer = await readLocalBinaryFile(filePath);
-          importedBook = await parseEpubFile(fileName, buffer);
-        } else if (lowerName.endsWith('.cbz') || lowerName.endsWith('.zip') || lowerName.endsWith('.cbr')) {
-          const buffer = await readLocalBinaryFile(filePath);
-          importedBook = await parseComicArchive(fileName, buffer);
-        } else if (lowerName.endsWith('.md') || lowerName.endsWith('.markdown')) {
-          const buffer = await readLocalBinaryFile(filePath);
-          const text = decodeSmartText(buffer);
-          importedBook = parseMarkdownFile(fileName, text);
-        } else {
-          const buffer = await readLocalBinaryFile(filePath);
-          importedBook = parseTxtFile(fileName, buffer);
-        }
-        handleAddBookToShelf(importedBook);
-        setIsDrawerOpen(false);
-      }
+      const fileName = filePath.split(/[/\\]/).pop() || '未命名书籍';
+      const buffer = await readLocalBinaryFile(filePath);
+      const imported = await parseUniversalLocalFile(new File([buffer], fileName));
+      if (handleAddBookToShelf(imported)) setIsDrawerOpen(false);
     } catch (err: any) {
       alert(`导入文件失败: ${err.message || err}`);
     }
@@ -381,11 +369,11 @@ export default function App() {
   const handleHTML5FileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = '';
 
     try {
       const imported = await parseUniversalLocalFile(file);
-      handleAddBookToShelf(imported);
-      setIsDrawerOpen(false);
+      if (handleAddBookToShelf(imported)) setIsDrawerOpen(false);
     } catch (err: any) {
       alert(`导入文件失败: ${err.message || err}`);
     }
@@ -581,7 +569,7 @@ export default function App() {
       <input
         id="html5-file-input"
         type="file"
-        accept=".txt,.epub,.md"
+        accept=".txt,.text,.epub,.md,.markdown,.cbz,.zip"
         onChange={handleHTML5FileInput}
         style={{ display: 'none' }}
       />
@@ -620,6 +608,7 @@ export default function App() {
       <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
         {activeBook ? (
           <MainReader
+            key={`${activeBook.id}:${seekRevision}`}
             book={activeBook}
             sources={sources}
             onUpdateBookProgress={handleUpdateBookProgress}
@@ -635,6 +624,7 @@ export default function App() {
           />
         ) : (
           <div
+            className="reader-welcome"
             style={{
               display: 'flex',
               flexDirection: 'column',
@@ -652,11 +642,11 @@ export default function App() {
                 欢迎使用 摸鱼阅读
               </div>
               <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', maxWidth: '340px', lineHeight: '1.5' }}>
-                通透磨砂玻璃质感 · 小说与漫画双引擎 · 全网 Legado 聚合搜书 · 10 大办公摸鱼伪装矩阵
+                把小说、漫画和书签收进一个安静的阅读空间。
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: '10px' }}>
+            <div className="reader-welcome-actions" style={{ display: 'flex', gap: '10px' }}>
               <button
                 onClick={() => {
                   if (isTauri()) {
@@ -669,11 +659,11 @@ export default function App() {
                 style={{ padding: '8px 16px', fontSize: '13px' }}
               >
                 <Upload size={14} />
-                <span>导入本地小说 (TXT / EPUB)</span>
+                <span>导入本地图书</span>
               </button>
 
               <button
-                onClick={() => setIsDrawerOpen(true)}
+                onClick={() => { setDrawerSearchRequest(value => value + 1); setIsDrawerOpen(true); }}
                 className="frosted-btn"
                 style={{ padding: '8px 14px', fontSize: '13px' }}
               >
@@ -688,6 +678,7 @@ export default function App() {
       {/* Glassmorphic Side Drawer */}
       <GlassDrawer
         isOpen={isDrawerOpen}
+        searchRequest={drawerSearchRequest}
         onClose={() => setIsDrawerOpen(false)}
         books={books}
         activeBook={activeBook}
@@ -701,20 +692,18 @@ export default function App() {
           setIsDrawerOpen(false);
         }}
         onDeleteBook={handleDeleteBook}
-        onImportLocal={handleImportLocalFile}
+        onImportLocal={() => { if (isTauri()) void handleImportLocalFile(); else document.getElementById('html5-file-input')?.click(); }}
         onSelectChapter={(chapterIndex: number) => {
           handleJumpChapter(chapterIndex);
           setIsDrawerOpen(false);
         }}
         onSelectBookmark={(bm: Bookmark) => {
-          if (bm.bookId === activeBookId) {
-            handleJumpChapter(bm.chapterIndex);
-            setIsDrawerOpen(false);
-          } else {
-            handleSelectBook(bm.bookId);
-            setTimeout(() => handleJumpChapter(bm.chapterIndex), 100);
-            setIsDrawerOpen(false);
-          }
+          const target = books.find((book) => book.id === bm.bookId);
+          if (!target || !isChapterIndex(bm.chapterIndex, target.chapters.length)) return;
+          updateBookPosition(target.id, bm.chapterIndex, bm.progressPercent ?? 0);
+          handleSelectBook(target.id);
+          setSeekRevision((value) => value + 1);
+          setIsDrawerOpen(false);
         }}
         onDeleteBookmark={(id: string) => setBookmarks((prev) => prev.filter((b) => b.id !== id))}
         onAddBookToShelf={handleAddBookToShelf}

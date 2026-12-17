@@ -166,6 +166,8 @@ export interface Bookmark {
   chapterIndex: number;
   chapterTitle: string;
   selectedText: string;
+  /** Optional for compatibility with bookmarks created before position tracking. */
+  progressPercent?: number;
   note?: string;
   timestamp: number;
 }

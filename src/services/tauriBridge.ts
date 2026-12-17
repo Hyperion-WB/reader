@@ -160,6 +160,11 @@ export const readLocalBinaryFile = async (path: string): Promise<ArrayBuffer> =>
 
 // Cross-Platform Fetch Bridge (Bypasses Web CORS via Rust plugin-http in Desktop mode)
 export const universalFetch = async (url: string, options: RequestInit = {}): Promise<Response> => {
+  const target = new URL(url);
+  if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) {
+    throw new Error('只支持不含账户信息的 HTTP(S) 书源地址');
+  }
+  options.signal?.throwIfAborted();
   const reqHeaders: Record<string, string> = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,application/json,*/*;q=0.8',
@@ -186,7 +191,9 @@ export const universalFetch = async (url: string, options: RequestInit = {}): Pr
       });
       return tauriRes as unknown as Response;
     } catch (err) {
-      console.warn('Tauri native fetch failed, falling back to browser fetch:', err);
+      options.signal?.throwIfAborted();
+      // Native and browser requests should not be retried across security/network policies.
+      throw err;
     }
   }
   return await fetch(url, { ...options, headers: reqHeaders });

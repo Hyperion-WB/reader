@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { Book, Bookmark, BookSource, ThemeConfig } from '../types/reader';
 import { BookSourceEngine } from '../services/bookSourceEngine';
+import { clampReadingProgress, pageForProgress, scrollForProgress } from '../services/readingPosition';
 import { HUDControls } from './HUDControls';
 import { TTSBar } from './TTSBar';
 import { TTSService } from '../services/ttsService';
@@ -38,6 +39,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
   const [showHUD, setShowHUD] = useState(false);
   const [loadingContent, setLoadingContent] = useState(false);
   const [currentChapterContent, setCurrentChapterContent] = useState<string>('');
+  const [loadedLocation, setLoadedLocation] = useState<string | null>(null);
   const [selectedText, setSelectedText] = useState<string>('');
   const [selectionPos, setSelectionPos] = useState<{ x: number; y: number } | null>(null);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
@@ -67,17 +69,31 @@ export const MainReader: React.FC<MainReaderProps> = ({
     index: 0
   };
 
+  const readingLocation = JSON.stringify([book.id, book.currentChapterIndex, currentChapter.id, currentChapter.url]);
+  const comicImages = currentChapter.comicImages ?? [];
+  const isComicReader = Boolean(book.isComic || currentChapter.isComic || comicImages.length);
+  const isComicRtl = isComicReader && themeConfig.comicFlowMode === 'rtl';
+  const isPaginated = isComicRtl || (!isComicReader && themeConfig.pageMode === 'paginated');
+
+
   // Fetch or load chapter content
   useEffect(() => {
     let isCancelled = false;
 
+    const acceptContent = (content: string) => {
+      setCurrentChapterContent(content);
+      setLoadedLocation(readingLocation);
+    };
     const loadChapter = async () => {
+      setLoadingContent(false);
+      setLoadedLocation(null);
       if (currentChapter.content) {
-        setCurrentChapterContent(currentChapter.content);
+        acceptContent(currentChapter.content);
         return;
       }
 
       if (book.isOnlineSource && currentChapter.url) {
+        setCurrentChapterContent('');
         setLoadingContent(true);
         try {
           const source = sources.find((s) => s.id === book.sourceId) || {
@@ -90,7 +106,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
           const engine = new BookSourceEngine(sources);
           const content = await engine.fetchChapterContent(currentChapter.url, source);
           if (!isCancelled) {
-            setCurrentChapterContent(content);
+            acceptContent(content);
             currentChapter.content = content; // cache in memory
           }
         } catch (err: any) {
@@ -117,33 +133,37 @@ export const MainReader: React.FC<MainReaderProps> = ({
           }
         }
       } else {
-        setCurrentChapterContent(currentChapter.content || '(本章暂无内容)');
+        acceptContent(currentChapter.content || '(本章暂无内容)');
       }
     };
 
     loadChapter();
 
-    // Reset scroll when chapter changes
-    if (containerRef.current) {
-      containerRef.current.scrollTop = 0;
-    }
-
     return () => {
       isCancelled = true;
     };
-  }, [book.id, book.currentChapterIndex, currentChapter.id, currentChapter.url]);
+  }, [readingLocation]);
 
   // Throttled Scroll Progress Sync using requestAnimationFrame & delta checks (Zero-Lag 120 FPS)
   const lastProgressRef = useRef<number>(-1);
   const scrollRafRef = useRef<number | null>(null);
+  const scrollLocation = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    scrollLocation.current = null;
+    return () => {
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    };
+  }, [readingLocation, isPaginated]);
 
   const handleScroll = useCallback(() => {
-    if (scrollRafRef.current) return;
+    if (scrollLocation.current !== readingLocation || scrollRafRef.current !== null) return;
 
     scrollRafRef.current = requestAnimationFrame(() => {
       scrollRafRef.current = null;
-      if (containerRef.current) {
+      if (containerRef.current && scrollLocation.current === readingLocation) {
         const { scrollTop, scrollHeight, clientHeight } = containerRef.current;
+        if (scrollHeight <= clientHeight) return;
         const progress = Math.min(100, Math.round((scrollTop / Math.max(1, scrollHeight - clientHeight)) * 100));
         if (progress !== lastProgressRef.current) {
           lastProgressRef.current = progress;
@@ -151,7 +171,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
         }
       }
     });
-  }, [book.currentChapterIndex, onUpdateBookProgress]);
+  }, [readingLocation, book.currentChapterIndex, onUpdateBookProgress]);
 
   // Auto-scroll loop
   const autoScrollStep = useCallback(() => {
@@ -233,53 +253,56 @@ export const MainReader: React.FC<MainReaderProps> = ({
     return result.length > 0 ? result : [['(本章暂无内容)']];
   }, [paragraphs, charsPerPage]);
 
+  const pageCount = isComicRtl ? Math.max(1, comicImages.length) : pages.length;
   const [currentPage, setCurrentPage] = useState<number>(0);
   const [pageTurnDir, setPageTurnDir] = useState<'next' | 'prev' | null>(null);
 
-  // Clamp current page on content changes
-  useEffect(() => {
-    if (currentPage >= pages.length) {
-      setCurrentPage(Math.max(0, pages.length - 1));
+  // Restore only after this chapter has rendered, not on every scroll progress event.
+  useLayoutEffect(() => {
+    if (readingLocation !== loadedLocation) return;
+    const progress = clampReadingProgress(book.currentProgressPercent);
+    if (isPaginated) {
+      setCurrentPage(pageForProgress(progress, pageCount));
+      setPageTurnDir(null);
+    } else if (containerRef.current) {
+      const viewport = containerRef.current;
+      viewport.scrollTop = scrollForProgress(progress, viewport.scrollHeight, viewport.clientHeight);
+      lastProgressRef.current = progress;
+      scrollLocation.current = readingLocation;
     }
-  }, [pages.length]);
-
-  // Reset page to 0 when switching chapters
-  useEffect(() => {
-    setCurrentPage(0);
-    setPageTurnDir(null);
-  }, [book.currentChapterIndex]);
+  }, [readingLocation, loadedLocation, isPaginated, pageCount]);
 
   const handleNextPage = useCallback(() => {
     setPageTurnDir('next');
-    if (currentPage < pages.length - 1) {
+    if (currentPage < pageCount - 1) {
       const nextP = currentPage + 1;
       setCurrentPage(nextP);
-      const progress = Math.round(((nextP + 1) / pages.length) * 100);
+      const progress = Math.round(((nextP + 1) / pageCount) * 100);
       onUpdateBookProgress(book.currentChapterIndex, progress);
     } else {
       if (book.currentChapterIndex < book.chapters.length - 1) {
         onNextChapter();
       }
     }
-  }, [currentPage, pages.length, book.currentChapterIndex, book.chapters.length, onNextChapter, onUpdateBookProgress]);
+  }, [currentPage, pageCount, book.currentChapterIndex, book.chapters.length, onNextChapter, onUpdateBookProgress]);
 
   const handlePrevPage = useCallback(() => {
     setPageTurnDir('prev');
     if (currentPage > 0) {
       const prevP = currentPage - 1;
       setCurrentPage(prevP);
-      const progress = Math.round(((prevP + 1) / pages.length) * 100);
+      const progress = Math.round(((prevP + 1) / pageCount) * 100);
       onUpdateBookProgress(book.currentChapterIndex, progress);
     } else {
       if (book.currentChapterIndex > 0) {
         onPrevChapter();
       }
     }
-  }, [currentPage, pages.length, book.currentChapterIndex, onPrevChapter, onUpdateBookProgress]);
+  }, [currentPage, pageCount, book.currentChapterIndex, onPrevChapter, onUpdateBookProgress]);
 
   // Handle Mouse Wheel in Paginated Mode to Flip Pages Instantly
   const handleWheelOnReader = (e: React.WheelEvent) => {
-    if (themeConfig.pageMode !== 'paginated') return;
+    if (!isPaginated) return;
     const now = Date.now();
     if (now - lastWheelTimeRef.current > 200) {
       if (e.deltaY > 20) {
@@ -295,16 +318,17 @@ export const MainReader: React.FC<MainReaderProps> = ({
   // Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
-        return;
-      }
+      if (e.defaultPrevented || e.altKey) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (target && (target.isContentEditable || target.closest('input, textarea, select, button, a, [role="dialog"]'))) return;
+      if ((e.ctrlKey || e.metaKey) && !['f', 'F', '=', '+', '-', '_'].includes(e.key)) return;
 
       if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F')) {
         e.preventDefault();
         setShowChapterSearch((prev) => !prev);
       } else if (e.code === 'Space') {
         e.preventDefault();
-        if (themeConfig.pageMode === 'paginated') {
+        if (isPaginated) {
           handleNextPage();
         } else {
           setIsAutoScrolling((prev) => !prev);
@@ -313,15 +337,17 @@ export const MainReader: React.FC<MainReaderProps> = ({
         setShowShortcutsModal((prev) => !prev);
       } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
         e.preventDefault();
-        if (themeConfig.pageMode === 'paginated') {
-          handleNextPage();
+        if (isPaginated) {
+          if (isComicRtl && e.key === 'ArrowRight') handlePrevPage();
+          else handleNextPage();
         } else {
           onNextChapter();
         }
       } else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
         e.preventDefault();
-        if (themeConfig.pageMode === 'paginated') {
-          handlePrevPage();
+        if (isPaginated) {
+          if (isComicRtl && e.key === 'ArrowLeft') handleNextPage();
+          else handlePrevPage();
         } else {
           onPrevChapter();
         }
@@ -333,14 +359,14 @@ export const MainReader: React.FC<MainReaderProps> = ({
         onPrevChapter();
       } else if (e.key === 'PageDown') {
         e.preventDefault();
-        if (themeConfig.pageMode === 'paginated') {
+        if (isPaginated) {
           handleNextPage();
         } else if (containerRef.current) {
           containerRef.current.scrollBy({ top: window.innerHeight * 0.75, behavior: 'smooth' });
         }
       } else if (e.key === 'PageUp') {
         e.preventDefault();
-        if (themeConfig.pageMode === 'paginated') {
+        if (isPaginated) {
           handlePrevPage();
         } else if (containerRef.current) {
           containerRef.current.scrollBy({ top: -window.innerHeight * 0.75, behavior: 'smooth' });
@@ -389,6 +415,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
         chapterIndex: book.currentChapterIndex,
         chapterTitle: currentChapter.title,
         selectedText,
+        progressPercent: book.currentProgressPercent,
         timestamp: Date.now()
       });
       setSelectedText('');
@@ -406,6 +433,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
       chapterIndex: book.currentChapterIndex,
       chapterTitle: currentChapter.title,
       selectedText: selectedText || excerpt,
+      progressPercent: book.currentProgressPercent,
       timestamp: Date.now()
     });
     setSelectedText('');
@@ -547,19 +575,19 @@ export const MainReader: React.FC<MainReaderProps> = ({
       {/* Reading Viewport Area (Zero-Scroll in Paginated Mode, Smooth-Scroll in Scroll Mode) */}
       <div
         ref={containerRef}
-        onScroll={themeConfig.pageMode !== 'paginated' ? handleScroll : undefined}
-        onWheel={themeConfig.pageMode === 'paginated' ? handleWheelOnReader : undefined}
+        onScroll={!isPaginated ? handleScroll : undefined}
+        onWheel={isPaginated ? handleWheelOnReader : undefined}
         onMouseUp={handleMouseUp}
-        className={themeConfig.pageMode === 'paginated' ? 'reader-scroll-viewport' : 'smooth-scroll reader-scroll-viewport'}
+        className={isPaginated ? 'reader-scroll-viewport' : 'smooth-scroll reader-scroll-viewport'}
         style={{
           position: 'relative',
           zIndex: 1,
           width: '100%',
           height: '100%',
-          overflowY: themeConfig.pageMode === 'paginated' ? 'hidden' : 'auto',
+          overflowY: isPaginated ? 'hidden' : 'auto',
           overflowX: 'hidden',
           padding:
-            themeConfig.pageMode === 'paginated'
+            isPaginated
               ? '16px clamp(14px, 3.5vw, 36px) 14px clamp(14px, 3.5vw, 36px)'
               : '24px clamp(14px, 4vw, 36px) 140px clamp(14px, 4vw, 36px)',
           boxSizing: 'border-box',
@@ -573,7 +601,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
         }}
       >
         {/* Chapter Title (Only displayed in Vertical Scroll Mode) */}
-        {themeConfig.pageMode !== 'paginated' && (
+        {!isPaginated && (
           <div
             style={{
               fontWeight: 700,
@@ -591,7 +619,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
         )}
 
         {/* Comic / Manga Rendering Canvas with Flow & Filter Controls */}
-        {(book.isComic || currentChapter.isComic || (currentChapter.comicImages && currentChapter.comicImages.length > 0)) ? (
+        {isComicReader ? (
           <div className="animate-chapter-fade" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '14px', maxWidth: '960px', margin: '0 auto' }}>
             {/* Floating Comic Quick Controls Toolbar */}
             <div
@@ -680,9 +708,18 @@ export const MainReader: React.FC<MainReaderProps> = ({
             </div>
 
             {/* Comic Images List */}
-            {currentChapter.comicImages?.map((imgSrc, imgIdx) => (
+            {isComicRtl && comicImages.length > 0 && (
+              <nav aria-label="漫画翻页" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: '8px' }}>
+                <button className="frosted-btn" onClick={handleNextPage}
+                  disabled={currentPage >= pageCount - 1 && book.currentChapterIndex >= book.chapters.length - 1}>← 下一页</button>
+                <span aria-live="polite">第 {currentPage + 1} / {pageCount} 页</span>
+                <button className="frosted-btn" onClick={handlePrevPage}
+                  disabled={currentPage === 0 && book.currentChapterIndex === 0}>上一页 →</button>
+              </nav>
+            )}
+            {(isComicRtl ? comicImages.slice(currentPage, currentPage + 1) : comicImages).map((imgSrc, imgIdx) => (
               <div
-                key={imgIdx}
+                key={isComicRtl ? currentPage : imgIdx}
                 style={{
                   width: '100%',
                   display: 'flex',
@@ -702,10 +739,14 @@ export const MainReader: React.FC<MainReaderProps> = ({
               >
                 <img
                   src={imgSrc}
-                  alt={`第 ${imgIdx + 1} 页`}
-                  loading="lazy"
+                  alt={`第 ${isComicRtl ? currentPage + 1 : imgIdx + 1} 页`}
+                  loading={isComicRtl ? 'eager' : 'lazy'}
                   style={{
+                    width: isComicRtl ? 'auto' : '100%',
                     maxWidth: '100%',
+                    maxHeight: isComicRtl ? `${Math.max(120, viewportHeight - 240)}px` : undefined,
+                    aspectRatio: isComicRtl ? undefined : 'auto 2 / 3',
+                    objectFit: 'contain',
                     height: 'auto',
                     display: 'block',
                     borderRadius: '8px'
@@ -729,7 +770,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
             <Loader2 size={32} className="animate-spin" />
             <div style={{ fontSize: '13px' }}>正在为您加载章节内容...</div>
           </div>
-        ) : themeConfig.pageMode === 'paginated' ? (
+        ) : isPaginated ? (
           /* 2. True Paginated Mode (Zero Vertical Scroll, Pure Screen-Sized Page Turn) */
           <div
             key={`page-${book.currentChapterIndex}-${currentPage}`}

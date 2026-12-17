@@ -1,5 +1,5 @@
-import JSZip from 'jszip';
-import { Book, Chapter } from '../types/reader';
+import type JSZip from 'jszip';
+import type { Book, Chapter } from '../types/reader';
 
 /**
  * Smart Character Encoding Detection & Auto-Decoding Engine
@@ -20,252 +20,212 @@ export const decodeSmartText = (buffer: ArrayBuffer | Uint8Array): string => {
     return new TextDecoder('utf-16be').decode(bytes.subarray(2));
   }
 
-  // 2. Try Strict UTF-8 decoding
-  try {
-    const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
-    const decoded = utf8Decoder.decode(bytes);
-    return decoded;
-  } catch {
-    // 3. Fallback to GB18030 (standard superset covering GBK and GB2312)
-    try {
-      const gbkDecoder = new TextDecoder('gb18030');
-      return gbkDecoder.decode(bytes);
-    } catch {
-      try {
-        const big5Decoder = new TextDecoder('big5');
-        return big5Decoder.decode(bytes);
-      } catch {
-        return new TextDecoder('utf-8').decode(bytes);
-      }
+  // A substantial number of Chinese TXT exports are UTF-16 without a BOM.
+  const evenSize = Math.min(bytes.length & ~1, 4096);
+  if (evenSize >= 8) {
+    let evenZero = 0, oddZero = 0;
+    for (let i = 0; i < evenSize; i += 2) {
+      if (!bytes[i]) evenZero++;
+      if (!bytes[i + 1]) oddZero++;
     }
+    if (oddZero > evenSize * .21 && evenZero < evenSize * .07) return new TextDecoder('utf-16le').decode(bytes);
+    if (evenZero > evenSize * .21 && oddZero < evenSize * .07) return new TextDecoder('utf-16be').decode(bytes);
   }
+
+  for (const encoding of ['utf-8', 'gb18030', 'big5']) {
+    try { return new TextDecoder(encoding, { fatal: true }).decode(bytes); }
+    catch { /* try the next plausible encoding */ }
+  }
+  return new TextDecoder('gb18030').decode(bytes);
 };
 
-// TXT Smart Parser
-export const parseTxtFile = (filename: string, contentOrBuffer: string | ArrayBuffer | Uint8Array): Book => {
-  const content = typeof contentOrBuffer === 'string' ? contentOrBuffer : decodeSmartText(contentOrBuffer);
-  const bookTitle = filename.replace(/\.(txt|md|text)$/i, '');
-  const chapters: Chapter[] = [];
+const TextLimit = 24 * 1024 * 1024;
+const ArchiveLimit = 96 * 1024 * 1024;
+const ExpandedLimit = 144 * 1024 * 1024;
+const PageLimit = 16 * 1024 * 1024;
 
-  // Robust Regular Expressions for Chinese and English Chapter Titles
-  const chapterRegex = /(?:^|\r?\n)\s*(第[0-9一二三四五六七八九十百千万零两]+[章回卷节集篇部][^\r\n]{0,40}|Chapter\s+[0-9]+[^\r\n]{0,40}|(?:引子|楔子|前言|序言|尾声|后记|番外[0-9一二三四五六七八九十]*)[^\r\n]{0,30}|[0-9]{1,4}[\.、\s]+[^\r\n]{1,35})/gi;
+const chapterTitle = /^(?:第[0-9０-９一二三四五六七八九十百千万零〇两]+[章回卷节集篇部]|Chapter\s+[0-9]+|引子|楔子|前言|序言|尾声|后记|番外)[^\r\n]{0,45}$/iu;
+const numberedTitle = /^\d{1,4}[.、]\s*\S[^\r\n]{0,35}$/u;
+type Heading = { line: number; title: string };
 
-  const matches: { index: number; title: string; length: number }[] = [];
-  let match: RegExpExecArray | null;
+function textChapters(lines: string[], headings: Heading[], prefix: string): Chapter[] {
+  const sections: { title: string; body: string }[] = [];
+  const preface = lines.slice(0, headings[0].line).join('\n').trim();
+  if (preface) sections.push({ title: '前文', body: preface });
+  headings.forEach((heading, i) => sections.push({
+    title: heading.title,
+    body: lines.slice(heading.line + 1, headings[i + 1]?.line).join('\n').trim(),
+  }));
+  return sections.map(({ title, body }, index) => ({
+    id: `${prefix}-${index + 1}`, title, index, content: body || '(本章暂无正文)', wordCount: body.length,
+  }));
+}
 
-  while ((match = chapterRegex.exec(content)) !== null) {
-    matches.push({
-      index: match.index,
-      title: match[1].trim(),
-      length: match[0].length
-    });
-  }
-
-  if (matches.length >= 3) {
-    // Has detected chapter titles
-    for (let i = 0; i < matches.length; i++) {
-      const current = matches[i];
-      const next = matches[i + 1];
-      const startPos = current.index;
-      const endPos = next ? next.index : content.length;
-      const chapterRaw = content.slice(startPos, endPos).trim();
-
-      // Separate title from body
-      const lines = chapterRaw.split(/\r?\n/);
-      const title = lines[0].trim() || `第 ${i + 1} 章`;
-      const body = lines.slice(1).join('\n').trim();
-
-      chapters.push({
-        id: `ch-${i + 1}`,
-        title,
-        content: body || '(本章暂无正文)',
-        index: i,
-        wordCount: chapterRaw.length
-      });
-    }
-
-    // Check if there was preamble / prologue before the first match
-    if (matches[0].index > 100) {
-      const prologueContent = content.slice(0, matches[0].index).trim();
-      if (prologueContent.length > 20) {
-        chapters.unshift({
-          id: 'ch-0',
-          title: '序言 / 楔子',
-          content: prologueContent,
-          index: 0,
-          wordCount: prologueContent.length
-        });
-        // Re-index
-        chapters.forEach((ch, idx) => (ch.index = idx));
-      }
-    }
+export const parseTxtFile = (filename: string, input: string | ArrayBuffer | Uint8Array): Book => {
+  if (typeof input !== 'string' && input.byteLength > TextLimit) throw new Error('文本文件超过 24 MiB');
+  const content = (typeof input === 'string' ? input : decodeSmartText(input)).replace(/\r\n?/g, '\n');
+  if (!content.trim()) throw new Error('这个文本没有可阅读的内容');
+  const bookTitle = filename.replace(/\.(txt|text)$/i, '');
+  const lines = content.split('\n');
+  const strong: Heading[] = [];
+  const weak: Heading[] = [];
+  lines.forEach((line, index) => {
+    const title = line.trim();
+    if (chapterTitle.test(title)) strong.push({ line: index, title });
+    else if (numberedTitle.test(title)) weak.push({ line: index, title });
+  });
+  const headings = strong.length ? strong : (weak.length >= 3 ? weak : []);
+  let chapters: Chapter[];
+  if (headings.length) {
+    chapters = textChapters(lines, headings, 'ch');
   } else {
-    // Fallback: Split by fixed word length chunks (e.g. ~3000 chars per virtual chapter)
-    const chunkSize = 2500;
-    const totalLength = content.length;
-    let currentIdx = 0;
-    let chapterNum = 1;
-
-    while (currentIdx < totalLength) {
-      let nextIdx = currentIdx + chunkSize;
-      if (nextIdx < totalLength) {
-        // Try to find the nearest paragraph break
-        const nearestBreak = content.indexOf('\n', nextIdx);
-        if (nearestBreak !== -1 && nearestBreak - nextIdx < 500) {
-          nextIdx = nearestBreak + 1;
-        }
-      } else {
-        nextIdx = totalLength;
+    chapters = [];
+    for (let start = 0; start < content.length;) {
+      let end = Math.min(content.length, start + 2500);
+      if (end < content.length) {
+        const newline = content.indexOf('\n', end);
+        if (newline !== -1 && newline - end < 500) end = newline + 1;
+        else if (/^[\uDC00-\uDFFF]$/.test(content[end])) end++;
       }
-
-      const chunkText = content.slice(currentIdx, nextIdx).trim();
-      chapters.push({
-        id: `ch-${chapterNum}`,
-        title: `第 ${chapterNum} 部分`,
-        content: chunkText,
-        index: chapterNum - 1,
-        wordCount: chunkText.length
-      });
-
-      currentIdx = nextIdx;
-      chapterNum++;
+      const piece = content.slice(start, end).trim();
+      if (piece) {
+        const index = chapters.length;
+        chapters.push({ id: `ch-${index + 1}`, title: `第 ${index + 1} 部分`, content: piece, index, wordCount: piece.length });
+      }
+      start = end;
     }
   }
-
   return {
     id: `book-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    title: bookTitle,
-    author: '本地文件',
-    intro: `本地 TXT 导入，共 ${chapters.length} 章节，约 ${Math.round(content.length / 10000)} 万字。`,
-    sourceId: 'local-txt',
-    sourceName: '本地 TXT',
-    chapters,
-    currentChapterIndex: 0,
-    currentProgressPercent: 0,
-    lastReadTime: Date.now(),
-    totalWordCount: content.length,
-    isOnlineSource: false
+    title: bookTitle, author: '本地文件',
+    intro: `本地 TXT 导入，共 ${chapters.length} 节。`,
+    sourceId: 'local-txt', sourceName: '本地 TXT', chapters,
+    currentChapterIndex: 0, currentProgressPercent: 0, lastReadTime: Date.now(),
+    totalWordCount: content.length, isOnlineSource: false
   };
 };
 
-// EPUB Parser using JSZip and DOMParser
+/** Resolve only a member of the archive, without handing URLs to the browser. */
+export function archiveMemberPath(directory: string, href: string): string | null {
+  let path = href.split(/[?#]/u, 1)[0];
+  try { path = decodeURIComponent(path); } catch { /* keep a literal percent sign */ }
+  if (!path || /^([a-z][a-z0-9+.-]*:|[\/])/i.test(path) || path.includes('\\')) return null;
+  const stack: string[] = [];
+  for (const piece of (directory + path).split('/')) {
+    if (!piece || piece === '.') continue;
+    if (piece === '..') {
+      if (!stack.length) return null;
+      stack.pop();
+    } else {
+      stack.push(piece);
+    }
+  }
+  return stack.join('/') || null;
+}
+
+const toBuffer = (file: JSZip.JSZipObject, limit: number): Promise<Uint8Array> => new Promise((resolve, reject) => {
+  // JSZip 3 exposes internalStream in its runtime and docs, but omits it from JSZipObject's declaration.
+  type ByteStream = {
+    on(name: 'data', callback: (part: Uint8Array) => void): ByteStream;
+    on(name: 'error', callback: (error: Error) => void): ByteStream;
+    on(name: 'end', callback: () => void): ByteStream;
+    resume(): void;
+    pause(): void;
+  };
+  const stream = (file as JSZip.JSZipObject & { internalStream(format: 'uint8array'): ByteStream })
+    .internalStream('uint8array');
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  stream.on('data', (part: Uint8Array) => {
+    total += part.length;
+    if (total > limit) { stream.pause(); reject(new Error('文件解压后过大，请拆分后重新导入')); }
+    else chunks.push(part);
+  }).on('error', reject).on('end', () => {
+    const result = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length; }
+    resolve(result);
+  }).resume();
+});
+
+// EPUB content is read as inert text; preserve chapter/spine order and repetitions.
 export const parseEpubFile = async (filename: string, arrayBuffer: ArrayBuffer): Promise<Book> => {
-  const zip = await JSZip.loadAsync(arrayBuffer);
+  if (arrayBuffer.byteLength > ArchiveLimit) throw new Error('EPUB 超过 96 MiB，请拆分后导入');
+  const zip = await (await import('jszip')).default.loadAsync(arrayBuffer);
   const parser = new DOMParser();
-
-  // 1. Find META-INF/container.xml
-  const containerXmlStr = await zip.file('META-INF/container.xml')?.async('text');
-  if (!containerXmlStr) {
-    throw new Error('无效的 EPUB 文件：未找到 container.xml');
-  }
-
-  const containerDoc = parser.parseFromString(containerXmlStr, 'application/xml');
-  const rootfilePath = containerDoc.querySelector('rootfile')?.getAttribute('full-path');
-  if (!rootfilePath) {
-    throw new Error('无效的 EPUB 文件：未找到 rootfile 路径');
-  }
-
-  // 2. Read OPF file
-  const opfDir = rootfilePath.includes('/') ? rootfilePath.substring(0, rootfilePath.lastIndexOf('/') + 1) : '';
-  const opfStr = await zip.file(rootfilePath)?.async('text');
-  if (!opfStr) {
-    throw new Error('未找到 EPUB OPF 文件');
-  }
-
-  const opfDoc = parser.parseFromString(opfStr, 'application/xml');
-
-  // Extract Metadata
-  const title = opfDoc.querySelector('metadata > title, metadata > dc\\:title')?.textContent || filename.replace(/\.epub$/i, '');
-  const author = opfDoc.querySelector('metadata > creator, metadata > dc\\:creator')?.textContent || '未知作者';
-  const intro = opfDoc.querySelector('metadata > description, metadata > dc\\:description')?.textContent || 'EPUB 电子书';
-
-  // Extract Manifest items: id -> href
-  const manifestItems: Record<string, string> = {};
-  opfDoc.querySelectorAll('manifest > item').forEach((item) => {
-    const id = item.getAttribute('id');
-    const href = item.getAttribute('href');
-    if (id && href) {
-      manifestItems[id] = href;
-    }
+  const xml = async (path: string) => {
+    const file = zip.file(path);
+    if (!file) throw new Error('EPUB 缺少必要的目录文件');
+    const doc = parser.parseFromString(decodeSmartText(await toBuffer(file, 2 * 1024 * 1024)), 'application/xml');
+    if (doc.getElementsByTagNameNS('*', 'parsererror').length) throw new Error('EPUB 目录文件格式无效');
+    return doc;
+  };
+  const container = await xml('META-INF/container.xml');
+  const rootfile = container.getElementsByTagNameNS('*', 'rootfile')[0]?.getAttribute('full-path');
+  const opfPath = rootfile ? archiveMemberPath('', rootfile) : null;
+  if (!opfPath) throw new Error('EPUB 找不到书籍目录');
+  const opfDir = opfPath.slice(0, opfPath.lastIndexOf('/') + 1);
+  const opf = await xml(opfPath);
+  const text = (name: string) => opf.getElementsByTagNameNS('*', name)[0]?.textContent?.trim();
+  const manifest = new Map<string, string>();
+  Array.from(opf.getElementsByTagNameNS('*', 'item')).forEach(item => {
+    const id = item.getAttribute('id'), href = item.getAttribute('href');
+    const located = href && archiveMemberPath(opfDir, href);
+    if (id && located) manifest.set(id, located);
   });
-
-  // Extract Spine order
-  const spineItemRefs: string[] = [];
-  opfDoc.querySelectorAll('spine > itemref').forEach((itemref) => {
-    const idref = itemref.getAttribute('idref');
-    if (idref && manifestItems[idref]) {
-      spineItemRefs.push(manifestItems[idref]);
-    }
-  });
-
+  const spines = Array.from(opf.getElementsByTagNameNS('*', 'itemref'));
+  if (spines.length > 3000) throw new Error('EPUB 章节超过 3000 节，请拆分后导入');
   const chapters: Chapter[] = [];
-  let totalWordCount = 0;
-
-  for (let i = 0; i < spineItemRefs.length; i++) {
-    const rawHref = spineItemRefs[i];
-    const fullPath = opfDir ? `${opfDir}${rawHref}` : rawHref;
-    const file = zip.file(fullPath) || zip.file(decodeURIComponent(fullPath));
-
-    if (file) {
-      const xhtmlStr = await file.async('text');
-      const doc = parser.parseFromString(xhtmlStr, 'text/html');
-
-      // Remove script, style, and comments
-      doc.querySelectorAll('script, style, link').forEach((el) => el.remove());
-
-      const chapterTitle =
-        doc.querySelector('h1, h2, h3, title')?.textContent?.trim() || `第 ${i + 1} 节`;
-
-      // Extract Clean Text / Formatted Paragraphs
-      const paragraphs: string[] = [];
-      doc.querySelectorAll('p, div, h1, h2, h3, h4, section').forEach((el) => {
-        const text = el.textContent?.trim();
-        if (text && text.length > 0 && !paragraphs.includes(text)) {
-          paragraphs.push(text);
-        }
-      });
-
-      const bodyText = paragraphs.length > 0 ? paragraphs.join('\n\n') : doc.body.textContent?.trim() || '';
-
-      if (bodyText.length > 0) {
-        totalWordCount += bodyText.length;
-        chapters.push({
-          id: `epub-ch-${i + 1}`,
-          title: chapterTitle,
-          content: bodyText,
-          index: chapters.length,
-          wordCount: bodyText.length
-        });
-      }
-    }
+  let totalWordCount = 0, bytes = 0;
+  for (const item of spines) {
+    const path = manifest.get(item.getAttribute('idref') ?? '');
+    const file = path ? zip.file(path) : null;
+    if (!file) continue;
+    const data = await toBuffer(file, Math.min(4 * 1024 * 1024, ExpandedLimit - bytes));
+    bytes += data.byteLength;
+    // Templates never fetch the images/styles contained in this chapter.
+    const template = document.createElement('template');
+    template.innerHTML = decodeSmartText(data);
+    const fragment = template.content;
+    fragment.querySelectorAll('script,style,link,meta,iframe,object,svg,math,nav,template').forEach(el => el.remove());
+    const header = fragment.querySelector('h1,h2,h3,h4');
+    const title = header?.textContent?.trim() || fragment.querySelector('title')?.textContent?.trim() || `第 ${chapters.length + 1} 节`;
+    header?.remove();
+    fragment.querySelectorAll('title').forEach(el => el.remove());
+    fragment.querySelectorAll('br').forEach(el => el.replaceWith('\n'));
+    fragment.querySelectorAll('p,h1,h2,h3,h4,li,section,article,div,blockquote,pre').forEach(el => {
+      el.prepend('\n'); el.append('\n');
+    });
+    const body = (fragment.textContent || '').replace(/[ \t]+(?=\n)/g, '').replace(/\n{3,}/g, '\n\n').trim();
+    if (!body) continue;
+    totalWordCount += body.length;
+    chapters.push({ id: `epub-ch-${chapters.length + 1}`, title, content: body, index: chapters.length, wordCount: body.length });
   }
-
+  if (!chapters.length) throw new Error('这个 EPUB 没有可读文本（扫描版或纯图片请使用漫画压缩包）');
   return {
     id: `book-epub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    title,
-    author,
-    intro,
-    sourceId: 'local-epub',
-    sourceName: '本地 EPUB',
-    chapters,
-    currentChapterIndex: 0,
-    currentProgressPercent: 0,
-    lastReadTime: Date.now(),
-    totalWordCount,
-    isOnlineSource: false,
-    bookFormat: 'epub'
+    title: text('title') || filename.replace(/\.epub$/i, ''),
+    author: text('creator') || '未知作者', intro: text('description') || 'EPUB 电子书',
+    sourceId: 'local-epub', sourceName: '本地 EPUB', chapters,
+    currentChapterIndex: 0, currentProgressPercent: 0, lastReadTime: Date.now(), totalWordCount,
+    isOnlineSource: false, bookFormat: 'epub'
   };
 };
 
 // Comic CBZ / ZIP Archive Parser (支持漫画包、图集、绘本)
 export const parseComicArchive = async (filename: string, arrayBuffer: ArrayBuffer): Promise<Book> => {
-  const zip = await JSZip.loadAsync(arrayBuffer);
+  if (arrayBuffer.byteLength > ArchiveLimit) throw new Error('漫画包超过 96 MiB，请拆分后导入');
+  const magic = new Uint8Array(arrayBuffer, 0, Math.min(arrayBuffer.byteLength, 7));
+  if (magic[0] !== 0x50 || magic[1] !== 0x4b) {
+    throw new Error('仅支持 ZIP 格式的 CBZ/ZIP 漫画包。RAR、CBR 或 7z 请先解压后重新打包为 ZIP。');
+  }
+  const zip = await (await import('jszip')).default.loadAsync(arrayBuffer);
   const imageRegex = /\.(jpe?g|png|webp|avif|gif|bmp)$/i;
 
   const imageFiles: { path: string; file: JSZip.JSZipObject }[] = [];
 
   zip.forEach((relativePath, file) => {
-    if (!file.dir && imageRegex.test(relativePath) && !relativePath.startsWith('__MACOSX/')) {
+    if (!file.dir && imageRegex.test(relativePath) && !relativePath.startsWith('__MACOSX/') && !relativePath.split('/').some(part => part.startsWith('.'))) {
       imageFiles.push({ path: relativePath, file });
     }
   });
@@ -277,12 +237,18 @@ export const parseComicArchive = async (filename: string, arrayBuffer: ArrayBuff
   // Natural alphanumeric sort for comic page sequences (e.g. 1.jpg, 2.jpg, 10.jpg)
   imageFiles.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
 
+  if (imageFiles.length > 1200) throw new Error('漫画包超过 1200 页，请拆分后导入');
   const comicImages: string[] = [];
-  for (let i = 0; i < imageFiles.length; i++) {
-    const base64 = await imageFiles[i].file.async('base64');
-    const ext = imageFiles[i].path.split('.').pop()?.toLowerCase() || 'jpg';
-    const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : ext === 'gif' ? 'image/gif' : 'image/jpeg';
-    comicImages.push(`data:${mime};base64,${base64}`);
+  const mimeTypes: Record<string, string> = { png: 'image/png', webp: 'image/webp', avif: 'image/avif',
+    gif: 'image/gif', bmp: 'image/bmp', jpg: 'image/jpeg', jpeg: 'image/jpeg' };
+  let bytes = 0;
+  for (const image of imageFiles) {
+    const data = await toBuffer(image.file, Math.min(PageLimit, ExpandedLimit - bytes));
+    bytes += data.byteLength;
+    let raw = '';
+    for (let i = 0; i < data.length; i += 16384) raw += String.fromCharCode(...data.subarray(i, i + 16384));
+    const type = mimeTypes[image.path.split('.').pop()?.toLowerCase() ?? ''];
+    comicImages.push(`data:${type};base64,${btoa(raw)}`);
   }
 
   const bookTitle = filename.replace(/\.(cbz|zip|cbr|rar|7z)$/i, '');
@@ -317,49 +283,27 @@ export const parseComicArchive = async (filename: string, arrayBuffer: ArrayBuff
   };
 };
 
-// Markdown Document Parser
+// Preserve introductory text and ignore heading-looking text inside code fences.
 export const parseMarkdownFile = (filename: string, content: string): Book => {
-  const bookTitle = filename.replace(/\.md$/i, '');
-  const chapters: Chapter[] = [];
-
-  // Split by top-level Markdown headers (# or ##)
-  const headerRegex = /(?:^|\n)(#{1,2}\s+[^\n]+)/g;
-  const matches: { index: number; title: string }[] = [];
-  let match: RegExpExecArray | null;
-
-  while ((match = headerRegex.exec(content)) !== null) {
-    matches.push({
-      index: match.index,
-      title: match[1].replace(/^#+\s*/, '').trim()
-    });
-  }
-
-  if (matches.length >= 2) {
-    for (let i = 0; i < matches.length; i++) {
-      const current = matches[i];
-      const next = matches[i + 1];
-      const startPos = current.index;
-      const endPos = next ? next.index : content.length;
-      const chapterRaw = content.slice(startPos, endPos).trim();
-
-      chapters.push({
-        id: `md-ch-${i + 1}`,
-        title: current.title || `第 ${i + 1} 节`,
-        content: chapterRaw,
-        index: i,
-        wordCount: chapterRaw.length
-      });
+  const bookTitle = filename.replace(/\.(md|markdown)$/i, '');
+  if (!content.trim()) throw new Error('这个文档没有可阅读的内容');
+  const lines = content.replace(/\r\n?/g, '\n').split('\n');
+  const headings: Heading[] = [];
+  let fence: { kind: string; length: number } | null = null;
+  lines.forEach((line, index) => {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (marker) {
+      if (!fence) fence = { kind: marker[1][0], length: marker[1].length };
+      else if (marker[1][0] === fence.kind && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
+      return;
     }
-  } else {
-    // Single document chapter
-    chapters.push({
-      id: 'md-ch-1',
-      title: bookTitle,
-      content,
-      index: 0,
-      wordCount: content.length
-    });
-  }
+    if (fence) return;
+    const heading = /^ {0,3}#{1,2} +(.+)$/u.exec(line);
+    if (heading) headings.push({ line: index, title: heading[1].replace(/\s+#+\s*$/u, '').trim() });
+  });
+  const chapters = headings.length
+    ? textChapters(lines, headings, 'md-ch')
+    : [{ id: 'md-ch-1', title: bookTitle, content, index: 0, wordCount: content.length }];
 
   return {
     id: `book-md-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -383,30 +327,17 @@ export const parseUniversalLocalFile = async (file: File): Promise<Book> => {
   const name = file.name;
   const ext = name.split('.').pop()?.toLowerCase() || '';
 
-  if (ext === 'txt' || ext === 'text') {
+  if (ext === 'txt' || ext === 'text' || ext === 'md' || ext === 'markdown') {
+    if (file.size > TextLimit) throw new Error('文本文件超过 24 MiB');
     const buffer = await file.arrayBuffer();
-    const text = decodeSmartText(buffer);
-    return parseTxtFile(name, text);
+    return ext === 'txt' || ext === 'text'
+      ? parseTxtFile(name, buffer)
+      : parseMarkdownFile(name, decodeSmartText(buffer));
   }
-
-  if (ext === 'md' || ext === 'markdown') {
+  if (ext === 'epub' || ext === 'cbz' || ext === 'zip' || ext === 'cbr') {
+    if (file.size > ArchiveLimit) throw new Error('压缩文件超过 96 MiB，请拆分后导入');
     const buffer = await file.arrayBuffer();
-    const text = decodeSmartText(buffer);
-    return parseMarkdownFile(name, text);
+    return ext === 'epub' ? parseEpubFile(name, buffer) : parseComicArchive(name, buffer);
   }
-
-  if (ext === 'epub') {
-    const buffer = await file.arrayBuffer();
-    return parseEpubFile(name, buffer);
-  }
-
-  if (ext === 'cbz' || ext === 'zip' || ext === 'cbr') {
-    const buffer = await file.arrayBuffer();
-    return parseComicArchive(name, buffer);
-  }
-
-  // Fallback for text-based unknown files
-  const buffer = await file.arrayBuffer();
-  const text = decodeSmartText(buffer);
-  return parseTxtFile(name, text);
+  throw new Error('不支持该文件。请选择 TXT、Markdown、EPUB 或 CBZ/ZIP 漫画包。');
 };

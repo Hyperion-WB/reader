@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Book, Bookmark, BookSource, ChameleonModeType, StealthConfig, ThemeConfig } from '../types/reader';
 import { BookshelfView } from './Drawer/BookshelfView';
 import { TocView } from './Drawer/TocView';
@@ -27,6 +27,7 @@ export type DrawerTab = 'bookshelf' | 'toc' | 'bookmarks' | 'search' | 'sources'
 
 interface GlassDrawerProps {
   isOpen: boolean;
+  searchRequest?: number;
   onClose: () => void;
   books: Book[];
   activeBook: Book | null;
@@ -41,7 +42,7 @@ interface GlassDrawerProps {
   onSelectChapter: (index: number) => void;
   onSelectBookmark: (bookmark: Bookmark) => void;
   onDeleteBookmark: (id: string) => void;
-  onAddBookToShelf: (book: Book) => void;
+  onAddBookToShelf: (book: Book) => boolean;
   onUpdateSources: (sources: BookSource[]) => void;
   onUpdateTheme: (theme: ThemeConfig) => void;
   onUpdateStealth: (config: StealthConfig) => void;
@@ -55,6 +56,7 @@ interface GlassDrawerProps {
 
 export const GlassDrawer: React.FC<GlassDrawerProps> = ({
   isOpen,
+  searchRequest = 0,
   onClose,
   books,
   activeBook,
@@ -81,6 +83,19 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
   todayReadingMinutes
 }) => {
   const [activeTab, setActiveTab] = useState<DrawerTab>('bookshelf');
+  const dismissRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (searchRequest) setActiveTab('search');
+  }, [searchRequest]);
+  useEffect(() => {
+    if (!isOpen) return;
+    const previous = document.activeElement;
+    const frame = requestAnimationFrame(() => dismissRef.current?.focus({ preventScroll: true }));
+    return () => {
+      cancelAnimationFrame(frame);
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
 
   const navItems: { id: DrawerTab; label: string; icon: React.ReactNode }[] = [
     { id: 'bookshelf', label: '书架', icon: <Library size={13} /> },
@@ -105,6 +120,10 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
 
   return (
     <div
+      className="reader-drawer-backdrop"
+      data-open={isOpen}
+      inert={!isOpen}
+      aria-hidden={!isOpen}
       style={{
         position: 'absolute',
         inset: 0,
@@ -113,15 +132,15 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
         pointerEvents: isOpen ? 'auto' : 'none',
         opacity: isOpen ? 1 : 0,
         background: 'rgba(0, 0, 0, 0.45)',
-        backdropFilter: isOpen ? 'blur(8px)' : 'none',
-        WebkitBackdropFilter: isOpen ? 'blur(8px)' : 'none',
-        transition: 'opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1)'
+        backdropFilter: 'blur(5px)'
       }}
       onClick={onClose}
     >
       {/* Floating Island Drawer Card - Positioned Elegantly Below Top Navigation Bar */}
       <div
-        className="frosted-panel"
+        className="frosted-panel reader-drawer-panel"
+        role="dialog"
+        aria-label="阅读控制中心"
         style={{
           marginTop: '68px',
           marginLeft: '14px',
@@ -137,9 +156,7 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
           border: '1px solid var(--glass-border)',
           borderRadius: '20px',
           boxShadow: '0 24px 60px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.2)',
-          transform: isOpen ? 'translateX(0) scale(1)' : 'translateX(-40px) scale(0.96)',
-          opacity: isOpen ? 1 : 0,
-          transition: 'transform 0.35s cubic-bezier(0.34, 1.36, 0.64, 1), opacity 0.28s ease'
+          transform: isOpen ? 'translateX(0)' : 'translateX(-14px)'
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -187,6 +204,8 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
               </button>
             )}
             <button
+              ref={dismissRef}
+              aria-label="关闭控制中心"
               onClick={onClose}
               className="frosted-btn"
               style={{ padding: '5px', borderRadius: '50%' }}
@@ -280,8 +299,7 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
             <OnlineSearchView
               sources={sources}
               onAddBookToShelf={(book) => {
-                onAddBookToShelf(book);
-                onClose();
+                if (onAddBookToShelf(book)) onClose();
               }}
             />
           )}

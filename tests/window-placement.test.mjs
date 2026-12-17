@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { captureWindowPlacement, parseWindowPlacement, restoreWindowPlacement } from '../src/services/windowGeometry.ts';
+import { captureWindowPlacement, defaultOverlayPlacement, nudgeWindowBounds, parseWindowPlacement, restoreWindowPlacement } from '../src/services/windowGeometry.ts';
 
 const main = { name: 'main', screenX: 0, screenY: 0, scale: 1,
   work: { x: 0, y: 0, width: 1920, height: 1040 } };
@@ -43,4 +43,21 @@ test('broken or non-finite saved preferences are ignored', () => {
   assert.equal(parseWindowPlacement(null), null);
   assert.equal(parseWindowPlacement({ ...savedLeft, scale: 0 }), null);
   assert.equal(parseWindowPlacement({ ...savedLeft, bounds: { ...keepLeft, x: Infinity } }), null);
+});
+
+test('first overlay uses the prior window work area and logical compact size', () => {
+  assert.deepEqual(defaultOverlayPlacement([main, left], savedLeft, main), {
+    x: -717, y: 713, width: 675, height: 285,
+  });
+  assert.deepEqual(defaultOverlayPlacement([main], savedLeft, main), { x: 1442, y: 822, width: 450, height: 190 });
+  assert.equal(defaultOverlayPlacement([]), null);
+});
+
+test('keyboard moves stay on-screen and resizing keeps the minimums', () => {
+  const small = { x: 0, y: 0, width: 260, height: 26 };
+  assert.deepEqual(nudgeWindowBounds(small, [main], 'left', false), small);
+  assert.deepEqual(nudgeWindowBounds(small, [main], 'up', true), small);
+  assert.deepEqual(nudgeWindowBounds(small, [main], 'right', true), { ...small, width: 278 });
+  assert.deepEqual(nudgeWindowBounds(small, [main], 'down', false), { ...small, y: 18 });
+  assert.equal(nudgeWindowBounds(small, [], 'left', false), null);
 });

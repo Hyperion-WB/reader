@@ -69,3 +69,33 @@ export function restoreWindowPlacement(saved: WindowPlacement, displays: Display
     width, height
   };
 }
+
+/** First use: readable but compact, on the previous window's display. */
+export function defaultOverlayPlacement(displays: Display[], previous?: WindowPlacement | null, primary?: Display): Bounds | null {
+  const valid = displays.filter(d => validBounds(d.work) && validScale(d.scale));
+  if (!valid.length) return null;
+  const target = (previous && valid.find(d => d.screenX === previous.screenX && d.screenY === previous.screenY))
+    ?? (primary && valid.find(d => d.screenX === primary.screenX && d.screenY === primary.screenY)) ?? valid[0];
+  const { work, scale } = target;
+  const width = Math.min(work.width, Math.round(450 * scale));
+  const height = Math.min(work.height, Math.round(190 * scale));
+  const margin = Math.round(28 * scale);
+  return { width, height, x: Math.max(work.x, work.x + work.width - width - margin), y: Math.max(work.y, work.y + work.height - height - margin) };
+}
+
+/** Keyboard adjustments remain reachable on the intersecting monitor and respect native minimums. */
+export function nudgeWindowBounds(bounds: Bounds, displays: Display[], direction: 'up' | 'down' | 'left' | 'right', resize: boolean): Bounds | null {
+  const saved = captureWindowPlacement(bounds, displays);
+  if (!saved) return null;
+  const { work, scale } = saved;
+  const step = Math.round(18 * scale);
+  const dx = direction === 'left' ? -step : direction === 'right' ? step : 0;
+  const dy = direction === 'up' ? -step : direction === 'down' ? step : 0;
+  const width = resize ? Math.round(clamp(bounds.width + dx, Math.min(work.width, Math.ceil(260 * scale)), work.width)) : bounds.width;
+  const height = resize ? Math.round(clamp(bounds.height + dy, Math.min(work.height, Math.ceil(26 * scale)), work.height)) : bounds.height;
+  return {
+    x: Math.round(clamp(bounds.x + (resize ? 0 : dx), work.x, Math.max(work.x, work.x + work.width - width))),
+    y: Math.round(clamp(bounds.y + (resize ? 0 : dy), work.y, Math.max(work.y, work.y + work.height - height))),
+    width, height
+  };
+}

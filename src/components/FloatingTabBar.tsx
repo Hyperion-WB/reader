@@ -5,26 +5,19 @@ import {
   X,
   Minus,
   Square,
-  FileSpreadsheet,
-  Code2,
-  StickyNote,
-  Activity,
   Pin,
   EyeOff,
   BookOpen,
   Shield,
   ChevronDown,
-  FileText,
-  FileBadge,
   Lock,
   Unlock,
-  Mail,
-  MessageSquare,
-  Presentation,
   Keyboard
 } from 'lucide-react';
 import { Book, ChameleonModeType } from '../types/reader';
 import { windowControls } from '../services/tauriBridge';
+import { readerLayouts, readerLayoutById } from '../services/readerLayouts';
+import { layoutIcons } from './readerLayoutIcons';
 
 interface FloatingTabBarProps {
   books: Book[];
@@ -77,15 +70,9 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
   const [showBookSwitcherMenu, setShowBookSwitcherMenu] = useState(false);
   const bookSwitcherRef = useRef<HTMLDivElement>(null);
 
-  const modeNames = {
-    excel: '表格', word: '文档', vscode: '代码编辑器', idea: '开发工作台', pdf: 'PDF',
-    email: '邮件', chat: '会话', ppt: '幻灯片', stickynote: '便签', ticker: '单行阅读'
-  } as const;
   const lastLayout = (() => {
-    try {
-      const raw = localStorage.getItem('moyu.reader.last-layout') ?? '';
-      return Object.prototype.hasOwnProperty.call(modeNames, raw) ? raw as keyof typeof modeNames : null;
-    } catch { return null; }
+    try { return readerLayoutById(localStorage.getItem('moyu.reader.last-layout')); }
+    catch { return undefined; }
   })();
   const openLayout = (mode: ChameleonModeType) => {
     onChangeChameleonMode(mode);
@@ -506,7 +493,7 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
                 className="frosted-btn"
                 aria-label="选择阅读外观"
                 aria-expanded={showDisguiseMenu}
-                data-tooltip="摸鱼伪装矩阵 (10大模式全景)"
+                data-tooltip="选择 11 种阅读外观"
                 data-tooltip-pos="bottom"
                 style={{
                   padding: isUltraNarrow ? '4px 6px' : '4px 8px',
@@ -522,7 +509,7 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
                 <Shield size={12} style={{ color: chameleonMode !== 'none' ? '#fff' : 'var(--accent-color)' }} />
                 {!isUltraNarrow && (
                   <span style={{ fontWeight: 600 }}>
-                    {chameleonMode === 'none' ? '伪装 (10)' : '伪装中'}
+                    {chameleonMode === 'none' ? '外观 11' : '外观已切换'}
                   </span>
                 )}
                 <ChevronDown
@@ -541,7 +528,9 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
                     position: 'absolute',
                     right: 0,
                     top: 'calc(100% + 6px)',
-                    width: '200px',
+                    width: 'min(265px, calc(100vw - 18px))',
+                    maxHeight: 'min(520px, calc(100vh - 65px))',
+                    overflowY: 'auto',
                     padding: '8px',
                     borderRadius: '16px',
                     zIndex: 999999,
@@ -554,90 +543,25 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
                     阅读外观
                   </div>
                   {lastLayout && <button className="frosted-btn" type="button"
-                    onClick={() => openLayout(lastLayout)}
+                    onClick={() => openLayout(lastLayout.id)}
                     style={{justifyContent:'flex-start', borderRadius:8, padding:'7px 8px', fontSize:12}}>
-                    <BookOpen size={13} /> 上次外观 · {modeNames[lastLayout]}
+                    <BookOpen size={13} /> 上次外观 · {lastLayout.label}
                   </button>}
-                  <button
-                    onClick={() => { onChangeChameleonMode(chameleonMode === 'excel' ? 'none' : 'excel'); setShowDisguiseMenu(false); }}
-                    className="frosted-btn"
-                    style={{ justifyContent: 'flex-start', padding: '6px 8px', borderRadius: '8px', fontSize: '11.5px', background: chameleonMode === 'excel' ? 'var(--accent-color)' : 'transparent', color: chameleonMode === 'excel' ? '#fff' : 'inherit' }}
-                  >
-                    <FileSpreadsheet size={13} color="#107c41" />
-                    <span>Excel 表格 [Alt+E]</span>
-                  </button>
-                  <button
-                    onClick={() => { onChangeChameleonMode(chameleonMode === 'word' ? 'none' : 'word'); setShowDisguiseMenu(false); }}
-                    className="frosted-btn"
-                    style={{ justifyContent: 'flex-start', padding: '6px 8px', borderRadius: '8px', fontSize: '11.5px', background: chameleonMode === 'word' ? 'var(--accent-color)' : 'transparent', color: chameleonMode === 'word' ? '#fff' : 'inherit' }}
-                  >
-                    <FileText size={13} color="#2b579a" />
-                    <span>Word 公文 [Alt+W]</span>
-                  </button>
-                  <button
-                    onClick={() => { onChangeChameleonMode(chameleonMode === 'email' ? 'none' : 'email'); setShowDisguiseMenu(false); }}
-                    className="frosted-btn"
-                    style={{ justifyContent: 'flex-start', padding: '6px 8px', borderRadius: '8px', fontSize: '11.5px', background: chameleonMode === 'email' ? 'var(--accent-color)' : 'transparent', color: chameleonMode === 'email' ? '#fff' : 'inherit' }}
-                  >
-                    <Mail size={13} color="#0078d4" />
-                    <span>Outlook 邮箱 [Alt+O]</span>
-                  </button>
-                  <button
-                    onClick={() => { onChangeChameleonMode(chameleonMode === 'chat' ? 'none' : 'chat'); setShowDisguiseMenu(false); }}
-                    className="frosted-btn"
-                    style={{ justifyContent: 'flex-start', padding: '6px 8px', borderRadius: '8px', fontSize: '11.5px', background: chameleonMode === 'chat' ? 'var(--accent-color)' : 'transparent', color: chameleonMode === 'chat' ? '#fff' : 'inherit' }}
-                  >
-                    <MessageSquare size={13} color="#07c160" />
-                    <span>企微/钉钉群聊</span>
-                  </button>
-                  <button
-                    onClick={() => { onChangeChameleonMode(chameleonMode === 'ppt' ? 'none' : 'ppt'); setShowDisguiseMenu(false); }}
-                    className="frosted-btn"
-                    style={{ justifyContent: 'flex-start', padding: '6px 8px', borderRadius: '8px', fontSize: '11.5px', background: chameleonMode === 'ppt' ? 'var(--accent-color)' : 'transparent', color: chameleonMode === 'ppt' ? '#fff' : 'inherit' }}
-                  >
-                    <Presentation size={13} color="#d24726" />
-                    <span>PowerPoint 演示</span>
-                  </button>
-                  <button
-                    onClick={() => { onChangeChameleonMode(chameleonMode === 'vscode' ? 'none' : 'vscode'); setShowDisguiseMenu(false); }}
-                    className="frosted-btn"
-                    style={{ justifyContent: 'flex-start', padding: '6px 8px', borderRadius: '8px', fontSize: '11.5px', background: chameleonMode === 'vscode' ? 'var(--accent-color)' : 'transparent', color: chameleonMode === 'vscode' ? '#fff' : 'inherit' }}
-                  >
-                    <Code2 size={13} color="#007acc" />
-                    <span>VS Code [Alt+C]</span>
-                  </button>
-                  <button
-                    onClick={() => { onChangeChameleonMode(chameleonMode === 'idea' ? 'none' : 'idea'); setShowDisguiseMenu(false); }}
-                    className="frosted-btn"
-                    style={{ justifyContent: 'flex-start', padding: '6px 8px', borderRadius: '8px', fontSize: '11.5px', background: chameleonMode === 'idea' ? 'var(--accent-color)' : 'transparent', color: chameleonMode === 'idea' ? '#fff' : 'inherit' }}
-                  >
-                    <span style={{ fontWeight: 800, fontSize: '11px', color: '#ff318c' }}>IJ</span>
-                    <span>IDEA 终端 [Alt+I]</span>
-                  </button>
-                  <button
-                    onClick={() => { onChangeChameleonMode(chameleonMode === 'pdf' ? 'none' : 'pdf'); setShowDisguiseMenu(false); }}
-                    className="frosted-btn"
-                    style={{ justifyContent: 'flex-start', padding: '6px 8px', borderRadius: '8px', fontSize: '11.5px', background: chameleonMode === 'pdf' ? 'var(--accent-color)' : 'transparent', color: chameleonMode === 'pdf' ? '#fff' : 'inherit' }}
-                  >
-                    <FileBadge size={13} color="#ff4d4f" />
-                    <span>PDF 论文文献</span>
-                  </button>
-                  <button
-                    onClick={() => { onChangeChameleonMode(chameleonMode === 'stickynote' ? 'none' : 'stickynote'); setShowDisguiseMenu(false); }}
-                    className="frosted-btn"
-                    style={{ justifyContent: 'flex-start', padding: '6px 8px', borderRadius: '8px', fontSize: '11.5px', background: chameleonMode === 'stickynote' ? 'var(--accent-color)' : 'transparent', color: chameleonMode === 'stickynote' ? '#fff' : 'inherit' }}
-                  >
-                    <StickyNote size={13} color="#eab308" />
-                    <span>便签备忘录</span>
-                  </button>
-                  <button
-                    onClick={() => { onChangeChameleonMode(chameleonMode === 'ticker' ? 'none' : 'ticker'); setShowDisguiseMenu(false); }}
-                    className="frosted-btn"
-                    style={{ justifyContent: 'flex-start', padding: '6px 8px', borderRadius: '8px', fontSize: '11.5px', background: chameleonMode === 'ticker' ? 'var(--accent-color)' : 'transparent', color: chameleonMode === 'ticker' ? '#fff' : 'inherit' }}
-                  >
-                    <Activity size={13} color="#10b981" />
-                    <span>24px 极窄状态条 [Alt+1]</span>
-                  </button>
+                  {readerLayouts.map((layout) => {
+                    const Icon = layoutIcons[layout.id];
+                    const active = chameleonMode === layout.id;
+                    return <button key={layout.id} type="button" className="frosted-btn" aria-pressed={active}
+                      onClick={() => openLayout(active ? 'none' : layout.id)}
+                      style={{ justifyContent:'flex-start', padding:'6px 8px', borderRadius:9, gap:9,
+                        background: active ? 'var(--accent-color)' : layout.id === 'overlay' ? 'var(--glass-surface-active)' : 'transparent',
+                        color: active ? '#fff' : 'var(--text-primary)', fontSize:12 }}>
+                      <Icon size={15} color={active ? '#fff' : layout.color} />
+                      <span style={{flex:1, textAlign:'left'}}>{layout.label}</span>
+                      {layout.shortcut && <kbd style={{fontSize:10, opacity:.8}}>{layout.shortcut}</kbd>}
+                    </button>;
+                  })}
+                  {chameleonMode !== 'none' && <button type="button" className="frosted-btn"
+                    onClick={() => openLayout('none')}>返回普通阅读</button>}
                 </div>
               )}
             </div>

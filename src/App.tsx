@@ -13,6 +13,7 @@ import { addHistory, currentPlace, HISTORY_KEY, readHistory, resolvePlace, sameP
 import { FloatingTabBar } from './components/FloatingTabBar';
 import { useWindowPlacement } from './services/windowPlacementMemory';
 import { OfflineBookModal } from './components/OfflineBookModal';
+import { DesktopTextOverlay } from './components/DesktopTextOverlay';
 import { MainReader } from './components/MainReader';
 import { ChameleonShell } from './components/ChameleonModes/ChameleonShell';
 import { BookSourceEngine } from './services/bookSourceEngine';
@@ -83,8 +84,17 @@ export default function App() {
   }, [notice]);
   const [chameleonMode, setChameleonMode] = useState<ChameleonModeType>('none');
   const saveWindowPlacement = useWindowPlacement(chameleonMode);
+  const previousLayout = useRef<Exclude<ChameleonModeType, 'overlay'>>('none');
+  const selectLayout = useCallback((mode: ChameleonModeType) => {
+    if (mode === 'overlay') {
+      if (chameleonMode !== 'overlay') previousLayout.current = chameleonMode;
+      setIsDrawerOpen(false);
+    }
+    setChameleonMode(mode);
+  }, [chameleonMode]);
+  const exitOverlay = useCallback(() => setChameleonMode(previousLayout.current), []);
   useEffect(() => {
-    if (chameleonMode !== 'none') {
+    if (chameleonMode !== 'none' && chameleonMode !== 'overlay') {
       try { localStorage.setItem('moyu.reader.last-layout', chameleonMode); } catch { /* optional preference */ }
     }
   }, [chameleonMode]);
@@ -135,8 +145,16 @@ export default function App() {
 
   useEffect(() => {
     StorageService.saveStealthConfig(stealthConfig);
-    void windowControls.setAlwaysOnTop(stealthConfig.alwaysOnTop);
   }, [stealthConfig]);
+
+  const overlayActive = chameleonMode === 'overlay';
+  useEffect(() => {
+    void windowControls.setAlwaysOnTop(overlayActive || stealthConfig.alwaysOnTop).catch(error => {
+      console.warn('Could not change window stacking:', error);
+    });
+    if (overlayActive) void windowControls.setClickThrough(false);
+    else if (stealthConfig.clickThrough) void windowControls.setClickThrough(true);
+  }, [overlayActive, stealthConfig.alwaysOnTop, stealthConfig.clickThrough]);
 
   useEffect(() => {
     StorageService.saveBookmarks(bookmarks);
@@ -197,7 +215,21 @@ export default function App() {
   // Global Keyboard Shortcuts
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.altKey && e.code === 'Digit2' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (overlayActive) exitOverlay();
+        else if (!isDrawerOpen && !showOnboarding && !showShortcutsModal && !showCloseConfirmModal && !offlineBookId) selectLayout('overlay');
+        return;
+      }
+      if (overlayActive) {
+        if (!isTauri() && e.altKey && e.key === '`') {
+          e.preventDefault();
+          void handleBossKeyTrigger();
+        }
+        return;
+      }
       // Toggle Menu Drawer on Alt+M
       if (e.altKey && (e.key === 'm' || e.key === 'M')) {
         e.preventDefault();
@@ -257,7 +289,9 @@ export default function App() {
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [stealthConfig, handleBossKeyTrigger, chameleonMode, activeBookId, activeBook?.currentChapterIndex, activeBook?.chapters.length]);
+  }, [stealthConfig, handleBossKeyTrigger, chameleonMode, activeBookId, activeBook?.currentChapterIndex,
+    activeBook?.chapters.length, overlayActive, exitOverlay, selectLayout, isDrawerOpen, showOnboarding,
+    showShortcutsModal, showCloseConfirmModal, offlineBookId]);
 
   // Window Close Behavior (Tray vs Exit)
   const handleRequestClose = async () => {
@@ -488,15 +522,19 @@ export default function App() {
     const result = alternateText?.key === alternateKey ? alternateText : undefined;
     const chapter = currentChapter && { ...currentChapter, isComic: currentChapter.isComic || activeBook?.isComic,
       content: currentChapter.content || result?.text };
-    return <div key={chameleonMode} className="reader-layout-swap"><WindowResizeHandles /><ChameleonShell kind={chameleonMode} currentChapter={chapter}
-      initialProgressPercent={activeBook?.currentProgressPercent ?? 0}
-      onPageProgress={handleUpdateLayoutProgress}
-      onExit={() => setChameleonMode('none')}
-      onNextChapter={handleNextChapter} onPrevChapter={handlePrevChapter}
-      canGoPrev={Boolean(activeBook && activeBook.currentChapterIndex > 0)}
-      canGoNext={Boolean(activeBook && activeBook.currentChapterIndex + 1 < activeBook.chapters.length)}
-      isLoading={alternateRemote && !result} error={result?.error}
-      onRetry={() => retryAlternate(value => value + 1)} /></div>;
+    const readerProps = {
+      currentChapter: chapter,
+      initialProgressPercent: activeBook?.currentProgressPercent ?? 0,
+      onPageProgress: handleUpdateLayoutProgress,
+      onExit: overlayActive ? exitOverlay : () => selectLayout('none'),
+      onNextChapter: handleNextChapter, onPrevChapter: handlePrevChapter,
+      canGoPrev: Boolean(activeBook && activeBook.currentChapterIndex > 0),
+      canGoNext: Boolean(activeBook && activeBook.currentChapterIndex + 1 < activeBook.chapters.length),
+      isLoading: alternateRemote && !result, error: result?.error,
+      onRetry: () => retryAlternate(value => value + 1),
+    };
+    if (chameleonMode === 'overlay') return <DesktopTextOverlay key={activeBookId ?? 'empty'} {...readerProps} />;
+    return <div key={chameleonMode} className="reader-layout-swap"><WindowResizeHandles /><ChameleonShell kind={chameleonMode} {...readerProps} /></div>;
   }
 
   // Calculate Active Theme & Glass Classes
@@ -554,7 +592,7 @@ export default function App() {
         }}
         onToggleDrawer={() => setIsDrawerOpen((prev) => !prev)}
         chameleonMode={chameleonMode}
-        onChangeChameleonMode={setChameleonMode}
+        onChangeChameleonMode={selectLayout}
         alwaysOnTop={stealthConfig.alwaysOnTop}
         onToggleAlwaysOnTop={() => {
           const newVal = !stealthConfig.alwaysOnTop;
@@ -645,7 +683,7 @@ export default function App() {
         onUpdateBookCover={(bookId: string, cover: string) => {
           setBooks((prev) => prev.map((b) => (b.id === bookId ? { ...b, cover } : b)));
         }}
-        onChangeChameleonMode={setChameleonMode}
+        onChangeChameleonMode={selectLayout}
         onOpenGuide={() => setShowOnboarding(true)}
         onOpenShortcuts={() => setShowShortcutsModal(true)}
         todayReadingMinutes={Math.floor(todayReadingSeconds / 60)}

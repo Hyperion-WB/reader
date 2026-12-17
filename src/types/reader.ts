@@ -145,7 +145,8 @@ export type ChameleonModeType =
   | 'chat'
   | 'ppt'
   | 'stickynote'
-  | 'ticker';
+  | 'ticker'
+  | 'overlay';
 
 export interface StealthConfig {
   bossKeyShortcut: string; // e.g. "Alt+`"

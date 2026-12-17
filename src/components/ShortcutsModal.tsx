@@ -24,19 +24,13 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
       ]
     },
     {
-      category: '10 大办公摸鱼伪装',
+      category: '阅读外观与透明文字小窗',
       items: [
-        { key: 'Alt + `', desc: '0ms 老板键 (瞬间抹除隐身 / 唤回)' },
-        { key: 'Alt + E', desc: 'Excel 365 商业统计表格' },
-        { key: 'Alt + W', desc: 'Word 经典商务公文排版' },
-        { key: 'Alt + O', desc: 'Outlook 商务邮件客户端' },
-        { key: 'Alt + C', desc: '企业微信 / 钉钉群聊消息流' },
-        { key: 'Alt + V', desc: 'VS Code 编辑器代码模式' },
-        { key: 'Alt + I', desc: 'IntelliJ IDEA 工程模式' },
-        { key: 'Alt + P', desc: 'PowerPoint 汇报幻灯片' },
-        { key: 'Alt + N', desc: '桌面便利贴小贴片' },
-        { key: 'Alt + T', desc: '24px 极窄底部股票行情条' },
-        { key: 'Esc', desc: '退出任何伪装模式 / 关闭侧边栏' }
+        { key: 'Alt + E / W', desc: '切换表格或文档外观' },
+        { key: 'Alt + C / I', desc: '切换代码编辑器或开发工作台' },
+        { key: 'Alt + 1', desc: '切换迷你单行条' },
+        { key: 'Alt + 2', desc: '打开或退出透明文字小窗' },
+        { key: 'Esc', desc: '退出透明小窗并恢复原外观 / 关闭侧边栏' }
       ]
     },
     {

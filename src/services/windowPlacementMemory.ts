@@ -3,7 +3,7 @@ import { PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
 import { availableMonitors, getCurrentWindow, primaryMonitor, type Monitor } from '@tauri-apps/api/window';
 import type { ChameleonModeType } from '../types/reader';
 import { isTauri } from './tauriBridge';
-import { captureWindowPlacement, parseWindowPlacement, restoreWindowPlacement, type Display, type WindowPlacement } from './windowGeometry';
+import { captureWindowPlacement, defaultOverlayPlacement, nudgeWindowBounds, parseWindowPlacement, restoreWindowPlacement, type Display, type WindowPlacement } from './windowGeometry';
 
 const prefix = 'moyu.window-placement.v1.';
 const display = (m: Monitor): Display => ({
@@ -26,6 +26,7 @@ function start(initial: ChameleonModeType) {
   let requested = initial;
   let stopped = false;
   let restoring = false;
+  let preOverlayMaximized: ChameleonModeType | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let pending: Promise<void> = Promise.resolve();
   const listeners: (() => void)[] = [];
@@ -50,13 +51,20 @@ function start(initial: ChameleonModeType) {
       if (requested !== target || applied === target) return;
       restoring = true;
       try {
+        if (target === 'overlay' && applied !== undefined && await win.isMaximized()) {
+          preOverlayMaximized = applied;
+          await win.unmaximize();
+        }
         if (applied !== undefined) await capture(applied).catch(() => {});
         if (stopped || requested !== target) return;
-        // A first-time non-ticker layout starts from the last ordinary reading size.
-        const saved = read(target) ?? (applied === 'ticker' && target !== 'ticker' ? read('none') : null);
-        if (saved && !(await win.isMinimized()) && !(await win.isFullscreen())) {
+        // The transparent overlay, like the ticker, never becomes the default size of another layout.
+        const saved = read(target) ?? ((applied === 'ticker' || applied === 'overlay') && target !== 'overlay' && target !== 'ticker' ? read('none') : null);
+        if ((saved || target === 'overlay') && !(await win.isMinimized()) && !(await win.isFullscreen())) {
           const [monitors, primary] = await Promise.all([availableMonitors(), primaryMonitor().catch(() => null)]);
-          const fit = restoreWindowPlacement(saved, monitors.map(display), primary ? display(primary) : undefined);
+          const displays = monitors.map(display);
+          const primaryDisplay = primary ? display(primary) : undefined;
+          const fit = saved ? restoreWindowPlacement(saved, displays, primaryDisplay)
+            : defaultOverlayPlacement(displays, applied ? read(applied) : null, primaryDisplay);
           if (stopped || requested !== target) return;
           if (fit) {
             if (await win.isMaximized()) await win.unmaximize();
@@ -65,6 +73,11 @@ function start(initial: ChameleonModeType) {
             await win.setSize(new PhysicalSize(fit.width, fit.height));
             await win.setPosition(new PhysicalPosition(fit.x, fit.y));
           }
+        }
+        if (applied === 'overlay' && target !== 'overlay') {
+          const maximize = preOverlayMaximized === target;
+          preOverlayMaximized = undefined;
+          if (maximize) await win.maximize();
         }
         applied = target;
       } catch (err) {
@@ -111,4 +124,19 @@ export function useWindowPlacement(mode: ChameleonModeType) {
   }, [mode]);
   useEffect(() => () => { controller.current?.stop(); controller.current = null; }, []);
   return useCallback(() => controller.current?.save() ?? Promise.resolve(), []);
+}
+
+type Nudge = Parameters<typeof nudgeWindowBounds>[2];
+let pendingNudge: Promise<void> = Promise.resolve();
+export function nudgeDesktopOverlay(direction: Nudge, resize: boolean, stillActive: () => boolean) {
+  if (!isTauri()) return;
+  pendingNudge = pendingNudge.then(async () => {
+    if (!stillActive()) return;
+    const win = getCurrentWindow();
+    const [position, size, monitors] = await Promise.all([win.outerPosition(), win.innerSize(), availableMonitors()]);
+    const fit = nudgeWindowBounds({ x: position.x, y: position.y, width: size.width, height: size.height }, monitors.map(display), direction, resize);
+    if (!fit || !stillActive()) return;
+    if (fit.width !== size.width || fit.height !== size.height) await win.setSize(new PhysicalSize(fit.width, fit.height));
+    if (stillActive() && (fit.x !== position.x || fit.y !== position.y)) await win.setPosition(new PhysicalPosition(fit.x, fit.y));
+  }).catch(error => console.warn('Cannot adjust overlay window:', error));
 }

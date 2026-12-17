@@ -8,7 +8,6 @@ import { SourceManagerView } from './Drawer/SourceManagerView';
 import { StyleStudioView } from './Drawer/StyleStudioView';
 import { StealthConsoleView } from './Drawer/StealthConsoleView';
 import { ReadingHeatmapView } from './Drawer/ReadingHeatmapView';
-import { IOSSegmentedControl } from './IOSSegmentedControl';
 import {
   Library,
   ListTree,
@@ -27,7 +26,7 @@ export type DrawerTab = 'bookshelf' | 'toc' | 'bookmarks' | 'search' | 'sources'
 
 interface GlassDrawerProps {
   isOpen: boolean;
-  searchRequest?: number;
+  searchRequest?: { tab: DrawerTab };
   onClose: () => void;
   books: Book[];
   activeBook: Book | null;
@@ -56,7 +55,7 @@ interface GlassDrawerProps {
 
 export const GlassDrawer: React.FC<GlassDrawerProps> = ({
   isOpen,
-  searchRequest = 0,
+  searchRequest,
   onClose,
   books,
   activeBook,
@@ -85,7 +84,7 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
   const [activeTab, setActiveTab] = useState<DrawerTab>('bookshelf');
   const dismissRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (searchRequest) setActiveTab('search');
+    if (searchRequest) setActiveTab(searchRequest.tab);
   }, [searchRequest]);
   useEffect(() => {
     if (!isOpen) return;
@@ -108,15 +107,12 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
     { id: 'stats', label: '打卡', icon: <Flame size={13} /> }
   ];
 
-  const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 800);
-
-  useEffect(() => {
-    const handleResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  const isNarrowDrawer = windowWidth < 500;
+  const activeItem = navItems.find(item => item.id === activeTab)!;
+  const sections = [
+    { title: '阅读', tabs: navItems.slice(0, 3) },
+    { title: '发现', tabs: navItems.slice(3, 5) },
+    { title: '偏好', tabs: navItems.slice(5) }
+  ];
 
   return (
     <div
@@ -127,7 +123,6 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
       style={{
         position: 'absolute',
         inset: 0,
-        zIndex: 2000,
         display: 'flex',
         pointerEvents: isOpen ? 'auto' : 'none',
         opacity: isOpen ? 1 : 0,
@@ -136,127 +131,31 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
       }}
       onClick={onClose}
     >
-      {/* Floating Island Drawer Card - Positioned Elegantly Below Top Navigation Bar */}
-      <div
-        className="frosted-panel reader-drawer-panel"
-        role="dialog"
-        aria-label="阅读控制中心"
-        style={{
-          marginTop: '68px',
-          marginLeft: '14px',
-          marginBottom: '14px',
-          width: '520px',
-          maxWidth: 'calc(100vw - 28px)',
-          height: 'calc(100% - 82px)',
-          display: 'flex',
-          flexDirection: 'column',
-          padding: '16px 14px',
-          boxSizing: 'border-box',
-          gap: '10px',
-          border: '1px solid var(--glass-border)',
-          borderRadius: '20px',
-          boxShadow: '0 24px 60px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.2)',
-          transform: isOpen ? 'translateX(0)' : 'translateX(-14px)'
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Drawer Header & Segmented Tabs */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <div style={{ fontWeight: 700, fontSize: '15px', color: 'var(--text-primary)', letterSpacing: '-0.3px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span>控制中心</span>
-              <span style={{ fontSize: '11px', fontWeight: 400, color: 'var(--text-muted)' }}>
-                ({activeTab === 'bookshelf' ? '我的书架' : activeTab === 'toc' ? '书籍目录' : activeTab === 'bookmarks' ? '精彩书签' : activeTab === 'search' ? '聚合搜书' : activeTab === 'sources' ? '书源管理' : activeTab === 'style' ? '排版样式' : activeTab === 'stealth' ? '摸鱼隐身' : '打卡热力图'})
-              </span>
-            </div>
-            {todayReadingMinutes !== undefined && todayReadingMinutes > 0 && (
-              <span
-                onClick={() => setActiveTab('stats')}
-                style={{ fontSize: '10.5px', color: 'var(--accent-color)', background: 'rgba(56, 189, 248, 0.12)', padding: '2px 8px', borderRadius: '9999px', fontWeight: 500, cursor: 'pointer' }}
-                data-tooltip="点击查看 365 天阅读打卡热力图"
-                data-tooltip-pos="bottom"
-              >
-                今日已读 {todayReadingMinutes} 分钟
-              </span>
-            )}
+      <div className="reader-drawer-panel"
+        role="dialog" aria-label="阅读控制中心"
+        onClick={event => event.stopPropagation()}
+        onKeyDown={event => {
+          if (event.key === 'Escape' && !event.defaultPrevented) {
+            event.stopPropagation();
+            onClose();
+          }
+        }}>
+        <header className="reading-panel-header">
+          <div><span className="reading-eyebrow">阅读空间</span><h2>{activeItem.label}</h2></div>
+          <div className="reading-panel-buttons">
+            {onOpenShortcuts && <button className="reading-soft-button" title="快捷键" aria-label="快捷键" onClick={onOpenShortcuts}><Keyboard size={17} /></button>}
+            {onOpenGuide && <button className="reading-soft-button" title="帮助" aria-label="帮助" onClick={onOpenGuide}><HelpCircle size={17} /></button>}
+            <button ref={dismissRef} className="reading-soft-button" title="关闭控制中心" aria-label="关闭控制中心" onClick={onClose}><X size={17} /></button>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            {onOpenShortcuts && (
-              <button
-                onClick={onOpenShortcuts}
-                className="frosted-btn"
-                style={{ padding: '5px', borderRadius: '50%' }}
-                data-tooltip="全局快捷键速查 (F1 / ?)"
-                data-tooltip-pos="bottom"
-              >
-                <Keyboard size={14} />
-              </button>
-            )}
-            {onOpenGuide && (
-              <button
-                onClick={onOpenGuide}
-                className="frosted-btn"
-                style={{ padding: '5px', borderRadius: '50%' }}
-                data-tooltip="应用介绍与新手指南"
-                data-tooltip-pos="bottom"
-              >
-                <HelpCircle size={14} />
-              </button>
-            )}
-            <button
-              ref={dismissRef}
-              aria-label="关闭控制中心"
-              onClick={onClose}
-              className="frosted-btn"
-              style={{ padding: '5px', borderRadius: '50%' }}
-              data-tooltip="关闭侧边栏 (Esc)"
-              data-tooltip-pos="bottom"
-            >
-              <X size={14} />
-            </button>
-          </div>
-        </div>
-
-        {/* Responsive Segmented Navigation Control */}
-        {isNarrowDrawer ? (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px', background: 'rgba(0, 0, 0, 0.16)', padding: '4px', borderRadius: '14px', border: '1px solid var(--glass-border)' }}>
-            {navItems.map((item) => {
-              const isActive = item.id === activeTab;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setActiveTab(item.id)}
-                  className="frosted-btn"
-                  style={{
-                    padding: '6px 4px',
-                    borderRadius: '10px',
-                    background: isActive ? 'var(--accent-color)' : 'transparent',
-                    color: isActive ? '#fff' : 'var(--text-secondary)',
-                    fontWeight: isActive ? 600 : 400,
-                    fontSize: '11px',
-                    justifyContent: 'center',
-                    gap: '4px',
-                    border: 'none',
-                    boxShadow: isActive ? '0 2px 6px rgba(0,0,0,0.2)' : 'none'
-                  }}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <IOSSegmentedControl<DrawerTab>
-            items={navItems}
-            activeId={activeTab}
-            onChange={setActiveTab}
-            height={34}
-          />
-        )}
-
-        {/* Drawer Tab Content */}
-        <div className="tauri-no-drag" style={{ flex: '1 1 0px', minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: '4px 2px 2px 2px', borderRadius: '16px' }}>
+        </header>
+        <div className="reading-panel-grid">
+          <nav className="reading-panel-nav" aria-label="阅读控制中心导航">
+            {sections.map(section => <div key={section.title}><span>{section.title}</span>
+              {section.tabs.map(item => <button key={item.id} type="button" aria-current={item.id === activeTab ? 'page' : undefined}
+                onClick={() => setActiveTab(item.id)}>{item.icon}<span>{item.label}</span></button>)}
+            </div>)}
+          </nav>
+          <div className="reading-panel-content tauri-no-drag">
           {activeTab === 'bookshelf' && (
             <BookshelfView
               books={books}
@@ -335,6 +234,7 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
               todayReadingMinutes={todayReadingMinutes || 0}
             />
           )}
+        </div>
         </div>
       </div>
     </div>

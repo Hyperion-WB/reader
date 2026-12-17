@@ -1,6 +1,7 @@
-import { BookSource } from '../types/reader';
+import type { BookSource } from '../types/reader';
+import { GUTENBERG_ID, WIKISOURCE_ID } from './publicDomainCatalog.ts';
 
-export const DEFAULT_BOOK_SOURCES: BookSource[] = [
+const LEGACY_BOOK_SOURCES: BookSource[] = [
   {
     id: 'source-69shu',
     name: '69书吧 (推荐聚合)',
@@ -163,3 +164,34 @@ export const DEFAULT_BOOK_SOURCES: BookSource[] = [
   }
 ];
 
+
+export const DEFAULT_BOOK_SOURCES: BookSource[] = [
+  {
+    id: WIKISOURCE_ID,
+    name: '中文维基文库 · 古典名著',
+    url: 'https://zh.wikisource.org',
+    enabled: true,
+    weight: 100,
+    groupName: '公版书源',
+    type: 'api'
+  },
+  {
+    id: GUTENBERG_ID, name: '古登堡计划 · 公版英文（桌面）', url: 'https://www.gutenberg.org',
+    enabled: true, weight: 90, groupName: '公版书源', type: 'api'
+  }
+];
+
+// Run once when upgrading a saved shelf. Keep legacy sources available for saved books
+// and explicit opt-in; don't overwrite settings the reader already edited.
+export function upgradeBookSources(sources: BookSource[]): BookSource[] {
+  const previousDefaults = new Map(LEGACY_BOOK_SOURCES.map(source => [source.id, source]));
+  const upgraded = sources.map(source => {
+    const previous = previousDefaults.get(source.id);
+    const unedited = previous && source.name === previous.name && source.url === previous.url &&
+      source.type === previous.type && source.weight === previous.weight &&
+      !source.customHeaders && !source.charset && !source.groupName &&
+      JSON.stringify(source.rule) === JSON.stringify(previous.rule);
+    return unedited ? { ...source, enabled: false } : source;
+  });
+  return [...DEFAULT_BOOK_SOURCES.filter(source => !upgraded.some(item => item.id === source.id)), ...upgraded];
+}

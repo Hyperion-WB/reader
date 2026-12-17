@@ -1,9 +1,11 @@
 import { BookSource, Chapter, SearchResultItem } from '../types/reader';
-import { universalFetch, decodeResponseText } from './tauriBridge';
+import { universalFetch, decodeResponseText, isTauri } from './tauriBridge';
+import { isGutenbergSource, isPublicDomainSource, isWikisourceSource, parseGutenbergBookUrl, parseGutenbergToc, parseWikiPage, parseWikiToc, searchPublicDomainCatalog, wikiApiUrl } from './publicDomainCatalog';
 import { enabledSearchSources } from './searchPolicy';
 
 export class BookSourceEngine {
   private sources: BookSource[] = [];
+  private gutenbergCache = new Map<string, Document>();
   private contentCache = new Map<string, string>(); // url -> text
 
   constructor(initialSources: BookSource[] = []) {
@@ -183,6 +185,19 @@ export class BookSourceEngine {
     const searchSource = async (source: BookSource) => {
       if (signal?.aborted) return;
       try {
+        if (isPublicDomainSource(source)) {
+          const hits = isGutenbergSource(source) && !isTauri() ? [] : searchPublicDomainCatalog(cleanKeyword, source);
+          for (const hit of hits) {
+            const uniqueKey = `${hit.title.toLowerCase()}-${hit.author.toLowerCase()}`;
+            if (!seenTitles.has(uniqueKey)) {
+              seenTitles.add(uniqueKey);
+              aggregatedResults.push(hit);
+            }
+          }
+          completed++;
+          if (hits.length) onProgress?.([...aggregatedResults]);
+          return;
+        }
         let rawSearchRule = source.rule?.searchUrl || '';
         if (!rawSearchRule) return;
 
@@ -511,18 +526,61 @@ export class BookSourceEngine {
     return aggregatedResults;
   }
 
+  private async fetchBookText(url: string, source: BookSource): Promise<string> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 16000);
+    try {
+      const response = await universalFetch(url, {
+        headers: { Accept: 'application/json, text/html, application/xhtml+xml, */*', ...source.customHeaders },
+        signal: controller.signal
+      });
+      if (!response.ok) throw new Error(`书源请求失败（HTTP ${response.status}）`);
+      const body = await decodeResponseText(response);
+      controller.signal.throwIfAborted();
+      if (!body.trim()) throw new Error('书源返回空内容');
+      return body;
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('书源响应超时，请稍后重试');
+      throw error;
+    } finally { clearTimeout(timeout); }
+  }
+
+  private async fetchWikiDocument(url: string, source: BookSource): Promise<Element> {
+    const page = parseWikiPage(url);
+    if (!page) throw new Error('无效的维基文库页面地址');
+    const html = await this.fetchBookText(wikiApiUrl(page), source);
+    const output = new DOMParser().parseFromString(html, 'text/html').querySelector('.mw-parser-output');
+    if (!output) throw new Error('维基文库页面暂无可读取内容');
+    return output;
+  }
+
+  private async fetchGutenbergDocument(base: string, source: BookSource): Promise<Document> {
+    const cached = this.gutenbergCache.get(base);
+    if (cached) return cached;
+    if (!isTauri()) throw new Error('古登堡计划书源仅支持桌面客户端');
+    const html = await this.fetchBookText(base, source);
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    if (!doc.querySelector('div.chapter h2 [id]')) throw new Error('古登堡计划未返回有效目录');
+    this.gutenbergCache.set(base, doc);
+    return doc;
+  }
+
   // Fetch TOC (Table of Contents) from Online Source (Supports both HTML and JSON APIs)
   public async fetchToc(bookUrl: string, source: BookSource): Promise<Chapter[]> {
     const resolvedUrl = BookSourceEngine.resolveUrl(bookUrl, source.url);
-    const response = await universalFetch(resolvedUrl, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-        Accept: 'application/json, text/html, application/xhtml+xml, */*'
-      }
-    });
-
-    const responseText = await decodeResponseText(response);
+    if (isGutenbergSource(source)) {
+      const target = parseGutenbergBookUrl(resolvedUrl);
+      if (!target) throw new Error('无效的公版目录地址');
+      return parseGutenbergToc(await this.fetchGutenbergDocument(target.base, source), target.base);
+    }
+    if (isWikisourceSource(source)) {
+      const page = parseWikiPage(resolvedUrl);
+      if (!page) throw new Error('无效的维基文库目录地址');
+      const chapters = parseWikiToc(await this.fetchWikiDocument(resolvedUrl, source), page);
+      if (!chapters.length) throw new Error('未找到此作品的有效目录，请稍后重试');
+      return chapters;
+    }
+    const responseText = await this.fetchBookText(resolvedUrl, source);
     const chapters: Chapter[] = [];
 
     // Check if JSON TOC
@@ -577,7 +635,7 @@ export class BookSourceEngine {
       const doc = parser.parseFromString(responseText, 'text/html');
 
       const chapterListSelector =
-        source.rule?.ruleToc?.chapterList ||
+        source.rule?.ruleToc?.chapterList?.split('@')[0].trim() ||
         '#list dd a, #chapterlist li a, .catalog ul li a, .centent ul li a, dl dd a, .chapter-list a, .listmain dl dd a';
 
       let items: NodeListOf<Element> | Element[] = [];
@@ -590,11 +648,11 @@ export class BookSourceEngine {
       }
 
       items.forEach((el, index) => {
-        const chapterTitle = el.textContent?.trim();
-        const href = el.getAttribute('href');
-
-        if (chapterTitle && href && !href.startsWith('javascript:')) {
+        const chapterTitle = BookSourceEngine.extractByRule(el, source.rule?.ruleToc?.chapterName || 'text') || el.textContent?.trim();
+        const href = BookSourceEngine.extractByRule(el, source.rule?.ruleToc?.chapterUrl || 'href') || el.getAttribute('href');
+        if (chapterTitle && href) {
           const fullUrl = BookSourceEngine.resolveUrl(href, resolvedUrl);
+          if (!/^https?:\/\//i.test(fullUrl) || chapters.some(ch => ch.url === fullUrl)) return;
           chapters.push({
             id: `online-ch-${index + 1}`,
             title: chapterTitle,
@@ -616,15 +674,28 @@ export class BookSourceEngine {
     }
 
     const resolvedUrl = BookSourceEngine.resolveUrl(chapterUrl, source.url);
-    const response = await universalFetch(resolvedUrl, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-        Accept: 'application/json, text/html, application/xhtml+xml, */*'
-      }
-    });
-
-    const responseText = await decodeResponseText(response);
+    if (isGutenbergSource(source)) {
+      const target = parseGutenbergBookUrl(resolvedUrl);
+      if (!target?.chapterId) throw new Error('无效的公版章节地址');
+      const doc = await this.fetchGutenbergDocument(target.base, source);
+      const chapter = doc.getElementById(target.chapterId)?.closest('div.chapter');
+      const text = [...(chapter?.querySelectorAll('p, pre') || [])].map(el => el.textContent?.trim() || '').filter(Boolean).join('\n\n');
+      if (!text) throw new Error('古登堡计划未返回有效正文');
+      this.contentCache.set(chapterUrl, text);
+      return text;
+    }
+    if (isWikisourceSource(source)) {
+      const output = await this.fetchWikiDocument(resolvedUrl, source);
+      output.querySelectorAll('.ws-noexport, .noprint, .reference, .reflist, .mw-references-wrap, .chapter-nav, table').forEach(el => el.remove());
+      const paragraphs = Array.from(output.querySelectorAll('p'))
+        .map(el => el.textContent?.trim() || '')
+        .filter(text => text && !/^(回目錄|回目录|上一回|下一回|\s*\[編輯\])/.test(text));
+      const text = paragraphs.join('\n\n');
+      if (text.length < 40) throw new Error('维基文库未返回完整章节，请稍后重试');
+      this.contentCache.set(chapterUrl, text);
+      return text;
+    }
+    const responseText = await this.fetchBookText(resolvedUrl, source);
 
     // Check if JSON Content
     let isJson = false;
@@ -660,7 +731,7 @@ export class BookSourceEngine {
       .forEach((el) => el.remove());
 
     const contentSelector =
-      source.rule?.ruleContent?.content || '#content, #htmlContent, .txtnav, #chaptercontent, .content, .read-content';
+      source.rule?.ruleContent?.content?.split('@')[0].trim() || '#content, #htmlContent, .txtnav, #chaptercontent, .content, .read-content';
     let contentEl: Element | null = null;
     try {
       contentEl = doc.querySelector(contentSelector);
@@ -710,6 +781,7 @@ export class BookSourceEngine {
       })
       .join('\n\n');
 
+    if (!cleaned) throw new Error('书源没有返回可读取的正文');
     this.contentCache.set(chapterUrl, cleaned);
     return cleaned;
   }

@@ -60,7 +60,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        zIndex: 5000,
+        zIndex: 9500,
         padding: '20px'
       }}
       onClick={onClose}

@@ -38,6 +38,8 @@ export const MainReader: React.FC<MainReaderProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const [showHUD, setShowHUD] = useState(false);
   const [loadingContent, setLoadingContent] = useState(false);
+  const [chapterError, setChapterError] = useState<{ location: string; text: string } | null>(null);
+  const [retryChapter, setRetryChapter] = useState(0);
   const [currentChapterContent, setCurrentChapterContent] = useState<string>('');
   const [loadedLocation, setLoadedLocation] = useState<string | null>(null);
   const [selectedText, setSelectedText] = useState<string>('');
@@ -84,9 +86,11 @@ export const MainReader: React.FC<MainReaderProps> = ({
       setCurrentChapterContent(content);
       setLoadedLocation(readingLocation);
     };
+    let fetched = false;
     const loadChapter = async () => {
       setLoadingContent(false);
       setLoadedLocation(null);
+      setChapterError(null);
       if (currentChapter.content) {
         acceptContent(currentChapter.content);
         return;
@@ -106,19 +110,18 @@ export const MainReader: React.FC<MainReaderProps> = ({
           const engine = new BookSourceEngine(sources);
           const content = await engine.fetchChapterContent(currentChapter.url, source);
           if (!isCancelled) {
+            fetched = true;
             acceptContent(content);
             currentChapter.content = content; // cache in memory
           }
         } catch (err: any) {
-          if (!isCancelled) {
-            setCurrentChapterContent(`章节内容加载失败: ${err.message || '网络请求超时'}`);
-          }
+          if (!isCancelled) setChapterError({ location: readingLocation, text: err.message || '连接书源失败' });
         } finally {
           if (!isCancelled) {
             setLoadingContent(false);
             // Intelligent Background Prefetch for Next Chapter (0ms instant page flip)
             const nextChapter = book.chapters[book.currentChapterIndex + 1];
-            if (nextChapter && !nextChapter.content && nextChapter.url) {
+            if (fetched && nextChapter && !nextChapter.content && nextChapter.url) {
               const source = sources.find((s) => s.id === book.sourceId) || {
                 id: book.sourceId,
                 name: book.sourceName,
@@ -127,7 +130,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
               };
               const engine = new BookSourceEngine(sources);
               engine.fetchChapterContent(nextChapter.url, source).then((nextContent) => {
-                if (nextContent) nextChapter.content = nextContent;
+                if (!isCancelled && nextContent) nextChapter.content = nextContent;
               }).catch(() => {});
             }
           }
@@ -142,7 +145,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
     return () => {
       isCancelled = true;
     };
-  }, [readingLocation]);
+  }, [readingLocation, retryChapter]);
 
   // Throttled Scroll Progress Sync using requestAnimationFrame & delta checks (Zero-Lag 120 FPS)
   const lastProgressRef = useRef<number>(-1);
@@ -516,9 +519,10 @@ export const MainReader: React.FC<MainReaderProps> = ({
   };
 
   const readingBg = getReadingBackgroundStyle();
+  const activeError = chapterError?.location === readingLocation ? chapterError.text : null;
 
   return (
-    <div
+    <div className="reading-canvas"
       style={{
         position: 'relative',
         width: '100%',
@@ -603,6 +607,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
         {/* Chapter Title (Only displayed in Vertical Scroll Mode) */}
         {!isPaginated && (
           <div
+            className="reading-chapter-heading"
             style={{
               fontWeight: 700,
               fontSize: `${themeConfig.fontSize + 8}px`,
@@ -619,7 +624,13 @@ export const MainReader: React.FC<MainReaderProps> = ({
         )}
 
         {/* Comic / Manga Rendering Canvas with Flow & Filter Controls */}
-        {isComicReader ? (
+        {activeError ? (
+          <div className="reading-chapter-state" role="alert">
+            <strong>这一章暂时打不开</strong><p>{activeError}</p>
+            <button className="reading-soft-button" onClick={() => setRetryChapter(value => value + 1)}>重试加载</button>
+            {book.isOnlineSource && <button className="reading-soft-button" onClick={() => setShowSourceSwitcher(true)}>尝试换源</button>}
+          </div>
+        ) : isComicReader ? (
           <div className="animate-chapter-fade" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '14px', maxWidth: '960px', margin: '0 auto' }}>
             {/* Floating Comic Quick Controls Toolbar */}
             <div
@@ -768,7 +779,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
             }}
           >
             <Loader2 size={32} className="animate-spin" />
-            <div style={{ fontSize: '13px' }}>正在为您加载章节内容...</div>
+            <div role="status" style={{ fontSize: '13px' }}>正在打开章节…</div>
           </div>
         ) : isPaginated ? (
           /* 2. True Paginated Mode (Zero Vertical Scroll, Pure Screen-Sized Page Turn) */

@@ -16,6 +16,7 @@ import {
   Activity,
   Loader2
 } from 'lucide-react';
+import { isWikisourceSource, wikiApiUrl } from '../../services/publicDomainCatalog';
 import { universalFetch } from '../../services/tauriBridge';
 import { IOSSwitch } from '../IOSSwitch';
 
@@ -36,7 +37,7 @@ export const SourceManagerView: React.FC<SourceManagerViewProps> = ({
   const [sourcePings, setSourcePings] = useState<Record<string, number | 'timeout'>>({});
   const [isPinging, setIsPinging] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
-    '官方内置精选': true
+    '公版书源': true
   });
 
   // Group Sources by groupName
@@ -116,9 +117,9 @@ export const SourceManagerView: React.FC<SourceManagerViewProps> = ({
 
   const handleRestoreDefaults = () => {
     if (confirm('确定恢复为内置默认精选书源吗？（会保留已导入的其他分组书源）')) {
-      const nonDefault = sources.filter((s) => (s.groupName || '') !== '官方内置精选');
-      const defaultWithGroup = DEFAULT_BOOK_SOURCES.map((s) => ({ ...s, groupName: '官方内置精选' }));
-      onUpdateSources([...defaultWithGroup, ...nonDefault]);
+      const ids = new Set(DEFAULT_BOOK_SOURCES.map(source => source.id));
+      onUpdateSources([...DEFAULT_BOOK_SOURCES, ...sources.filter(source => !ids.has(source.id))]);
+      setExpandedGroups(prev => ({ ...prev, '公版书源': true }));
     }
   };
 
@@ -131,7 +132,8 @@ export const SourceManagerView: React.FC<SourceManagerViewProps> = ({
 
       // If it's a URL, fetch it first
       if (rawJsonText.startsWith('http://') || rawJsonText.startsWith('https://')) {
-        const res = await universalFetch(rawJsonText);
+        const res = await universalFetch(rawJsonText, { signal: AbortSignal.timeout(16000) });
+        if (!res.ok) throw new Error(`下载书源失败（HTTP ${res.status}）`);
         rawJsonText = await res.text();
       }
 
@@ -222,10 +224,15 @@ export const SourceManagerView: React.FC<SourceManagerViewProps> = ({
         const start = Date.now();
         try {
           const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 4500);
-          await universalFetch(s.url, { signal: controller.signal });
-          clearTimeout(timeout);
-          results[s.id] = Date.now() - start;
+          const timeout = setTimeout(() => controller.abort(), 8000);
+          try {
+            const url = isWikisourceSource(s) ? wikiApiUrl('紅樓夢') : s.url;
+            const response = await universalFetch(url, { signal: controller.signal });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            results[s.id] = Date.now() - start;
+          } finally {
+            clearTimeout(timeout);
+          }
         } catch {
           results[s.id] = 'timeout';
         }

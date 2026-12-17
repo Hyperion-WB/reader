@@ -25,7 +25,6 @@ import {
 } from 'lucide-react';
 import { Book, ChameleonModeType } from '../types/reader';
 import { windowControls } from '../services/tauriBridge';
-import { CuteAppIcon } from './CuteAppIcon';
 
 interface FloatingTabBarProps {
   books: Book[];
@@ -143,6 +142,7 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
 
   return (
     <div
+      className="reading-window-chrome"
       data-tauri-drag-region="true"
       style={{
         width: '100%',
@@ -212,11 +212,12 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
         >
           {/* Left: Cute App Mascot Logo, Control Drawer & Boss Key */}
           <div className="tauri-no-drag" style={{ display: 'flex', alignItems: 'center', gap: '3px', flexShrink: 0 }}>
-            <CuteAppIcon size={26} style={{ cursor: 'pointer' }} />
+            <span className="reading-brand-mark" aria-hidden="true"><BookOpen size={15} /></span>
 
             <button
               onClick={onToggleDrawer}
               className="frosted-btn"
+              aria-label="打开阅读控制中心"
               data-tooltip="控制中心 (书架/目录/书签/搜书/设置) [Alt+M]"
               data-tooltip-pos="bottom"
               style={{ padding: isUltraNarrow ? '4px 6px' : '4px 8px', borderRadius: '9999px', color: 'var(--text-primary)' }}
@@ -238,7 +239,7 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
 
           {/* Center: Responsive Tabs or Smart Book Switcher Capsule (when narrow) */}
           {isNarrow ? (
-            <div ref={bookSwitcherRef} className="tauri-no-drag" style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <div ref={bookSwitcherRef} className="tauri-no-drag reading-book-switcher" style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <button
                 onClick={() => setShowBookSwitcherMenu(!showBookSwitcherMenu)}
                 className="frosted-btn"
@@ -459,6 +460,7 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
           <button
             onClick={onOpenNewBook}
             className="frosted-btn tauri-no-drag"
+            aria-label="导入本地书籍"
             data-tooltip="导入新书籍 / TXT / EPUB / 漫画"
             data-tooltip-pos="bottom"
             style={{
@@ -487,6 +489,8 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
               <button
                 onClick={() => setShowDisguiseMenu(!showDisguiseMenu)}
                 className="frosted-btn"
+                aria-label="选择阅读外观"
+                aria-expanded={showDisguiseMenu}
                 data-tooltip="摸鱼伪装矩阵 (10大模式全景)"
                 data-tooltip-pos="bottom"
                 style={{
@@ -622,6 +626,7 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
             <button
               onClick={onToggleAlwaysOnTop}
               className="frosted-btn"
+              aria-label={alwaysOnTop ? '取消窗口置顶' : '窗口置顶'}
               data-tooltip={alwaysOnTop ? '取消置顶' : '窗口置顶'}
               data-tooltip-pos="bottom"
               style={{
@@ -669,10 +674,11 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
             )}
 
             {/* Redesigned Apple Luxury Traffic Light Window Control Buttons */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginLeft: '4px' }}>
+            <div className="reading-window-buttons" style={{ display: 'flex', alignItems: 'center', gap: '5px', marginLeft: '4px' }}>
               {/* Minimize (Amber Glow) */}
               <button
                 onClick={() => windowControls.minimize()}
+                aria-label="最小化窗口"
                 data-tooltip="最小化窗口"
                 data-tooltip-pos="bottom"
                 style={{
@@ -707,6 +713,7 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
               {/* Maximize / Restore (Emerald Green Glow) */}
               <button
                 onClick={() => windowControls.toggleMaximize()}
+                aria-label="最大化或还原窗口"
                 data-tooltip="最大化 / 还原窗口"
                 data-tooltip-pos="bottom"
                 style={{
@@ -741,6 +748,7 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
               {/* Close (Crimson Red Glow) */}
               <button
                 onClick={() => (onRequestClose ? onRequestClose() : windowControls.close())}
+                aria-label="关闭摸鱼阅读"
                 data-tooltip="关闭摸鱼阅读 (Alt+F4)"
                 data-tooltip-pos="bottom"
                 style={{

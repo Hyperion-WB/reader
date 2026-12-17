@@ -95,7 +95,7 @@ export const OnlineSearchView: React.FC<OnlineSearchViewProps> = ({
 
       onAddBookToShelf(newBook);
     } catch (err: any) {
-      alert(`获取小说目录失败: ${err.message || err}`);
+      alert(`获取作品目录失败： ${err.message || err}`);
     } finally {
       setLoadingBookUrl(null);
     }
@@ -118,7 +118,7 @@ export const OnlineSearchView: React.FC<OnlineSearchViewProps> = ({
           />
           <input
             type="text"
-            placeholder="输入书名或作者（如：诡秘之主、辰东、大奉打更人）..."
+            placeholder="搜书名或作者，例如：红楼梦、西游记"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
             className="frosted-input"

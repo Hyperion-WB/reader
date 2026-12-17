@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Book,
-  Chapter,
   Bookmark,
   BookSource,
   ChameleonModeType,
@@ -12,17 +11,9 @@ import { StorageService } from './services/storageService';
 import { clampReadingProgress, isChapterIndex } from './services/readingPosition';
 import { FloatingTabBar } from './components/FloatingTabBar';
 import { MainReader } from './components/MainReader';
-import { GlassDrawer } from './components/GlassDrawer';
-import { ExcelMode } from './components/ChameleonModes/ExcelMode';
-import { VSCodeMode } from './components/ChameleonModes/VSCodeMode';
-import { IdeaMode } from './components/ChameleonModes/IdeaMode';
-import { WordMode } from './components/ChameleonModes/WordMode';
-import { PdfMode } from './components/ChameleonModes/PdfMode';
-import { EmailMode } from './components/ChameleonModes/EmailMode';
-import { ChatMode } from './components/ChameleonModes/ChatMode';
-import { PptMode } from './components/ChameleonModes/PptMode';
-import { StickyNoteMode } from './components/ChameleonModes/StickyNoteMode';
-import { TickerBarMode } from './components/ChameleonModes/TickerBarMode';
+import { ChameleonShell } from './components/ChameleonModes/ChameleonShell';
+import { BookSourceEngine } from './services/bookSourceEngine';
+import { GlassDrawer, type DrawerTab } from './components/GlassDrawer';
 import {
   isTauri,
   openLocalFileDialog,
@@ -31,13 +22,14 @@ import {
   windowControls
 } from './services/tauriBridge';
 import { parseUniversalLocalFile } from './services/localFileParser';
-import { Upload, Plus } from 'lucide-react';
-import { CuteAppIcon } from './components/CuteAppIcon';
+import { CheckCircle2, CircleAlert, X } from 'lucide-react';
+import { ReaderHome } from './components/ReaderHome';
 import { WindowResizeHandles } from './components/WindowResizeHandles';
 import { OnboardingModal } from './components/OnboardingModal';
 import { CloseConfirmModal } from './components/CloseConfirmModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import './styles/glass.css';
+import './styles/reader-workspace.css';
 
 export default function App() {
   // Main State
@@ -70,10 +62,24 @@ export default function App() {
 
   // UI Transient States
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
-  const [drawerSearchRequest, setDrawerSearchRequest] = useState(0);
+  const [drawerRequest, setDrawerRequest] = useState<{ tab: DrawerTab }>();
+  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  useEffect(() => {
+    if (!notice || notice.error) return;
+    const timeout = setTimeout(() => setNotice(null), 3500);
+    return () => clearTimeout(timeout);
+  }, [notice]);
   const [chameleonMode, setChameleonMode] = useState<ChameleonModeType>('none');
   const [isMouseFaded, setIsMouseFaded] = useState(false);
   const [isBossHidden, setIsBossHidden] = useState(false);
+  useEffect(() => {
+    if (!isDrawerOpen || showOnboarding || showShortcutsModal || showCloseConfirmModal) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) setIsDrawerOpen(false);
+    };
+    window.addEventListener('keydown', dismiss);
+    return () => window.removeEventListener('keydown', dismiss);
+  }, [isDrawerOpen, showOnboarding, showShortcutsModal, showCloseConfirmModal]);
 
   // Active Book computation
   const activeBook = books.find((b) => b.id === activeBookId) || null;
@@ -110,6 +116,7 @@ export default function App() {
 
   useEffect(() => {
     StorageService.saveStealthConfig(stealthConfig);
+    void windowControls.setAlwaysOnTop(stealthConfig.alwaysOnTop);
   }, [stealthConfig]);
 
   useEffect(() => {
@@ -132,6 +139,7 @@ export default function App() {
   });
 
   useEffect(() => {
+    if (!activeBookId) return;
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible' && !isBossHidden) {
         setTodayReadingSeconds((prev) => {
@@ -143,7 +151,7 @@ export default function App() {
       }
     }, 5000);
     return () => clearInterval(timer);
-  }, [isBossHidden]);
+  }, [isBossHidden, activeBookId]);
 
   // Global Boss Key Handler
   const handleBossKeyTrigger = useCallback(async () => {
@@ -286,6 +294,7 @@ export default function App() {
     );
     if (existing) {
       handleSelectBook(existing.id);
+      setNotice({ text: '书架已有此书，已打开原来的阅读进度。' });
       return true;
     }
 
@@ -293,17 +302,26 @@ export default function App() {
     // cannot show a book that then silently disappears on restart.
     const next = [newBook, ...current];
     if (!StorageService.saveBooks(next)) {
-      alert('本机书架存储空间不足或不可写，本次未导入。已有书籍不受影响。请先备份，再清理不需要的书籍或尝试导入更小的文件。');
+      setNotice({ error: true, text: '书架存储空间不足或不可写，未导入。原有书籍不受影响；可备份后清理空间，或尝试较小的文件。' });
       return false;
     }
     latestBooks.current = next;
     setBooks(next);
     handleSelectBook(newBook.id);
+    setNotice({ text: `已加入书架：${newBook.title}` });
     return true;
   };
 
   const handleDeleteBook = (id: string) => {
-    setBooks((prev) => prev.filter((b) => b.id !== id));
+    const next = latestBooks.current.filter(book => book.id !== id);
+    if (!StorageService.saveBooks(next)) {
+      setNotice({ error: true, text: '无法写入书架，没有移除这本书。' });
+      return;
+    }
+    latestBooks.current = next;
+    setBooks(next);
+    setBookmarks(previous => previous.filter(bookmark => bookmark.bookId !== id));
+    setNotice({ text: '已从书架移除。' });
     setOpenTabIds((prev) => prev.filter((tabId) => tabId !== id));
     if (activeBookId === id) {
       const remaining = openTabIds.filter((tabId) => tabId !== id);
@@ -361,7 +379,7 @@ export default function App() {
       const imported = await parseUniversalLocalFile(new File([buffer], fileName));
       if (handleAddBookToShelf(imported)) setIsDrawerOpen(false);
     } catch (err: any) {
-      alert(`导入文件失败: ${err.message || err}`);
+      setNotice({ error: true, text: `导入失败：${err.message || err}` });
     }
   };
 
@@ -375,7 +393,7 @@ export default function App() {
       const imported = await parseUniversalLocalFile(file);
       if (handleAddBookToShelf(imported)) setIsDrawerOpen(false);
     } catch (err: any) {
-      alert(`导入文件失败: ${err.message || err}`);
+      setNotice({ error: true, text: `导入失败：${err.message || err}` });
     }
   };
 
@@ -402,6 +420,25 @@ export default function App() {
     }
   };
 
+  const [alternateAttempt, retryAlternate] = useState(0);
+  const [alternateText, setAlternateText] = useState<{ key: string; text?: string; error?: string }>();
+  const alternateKey = JSON.stringify([activeBook?.id, currentChapter?.id, currentChapter?.url, alternateAttempt]);
+  const alternateRemote = chameleonMode !== 'none' && !isBossHidden
+    && Boolean(activeBook?.isOnlineSource && !activeBook.isComic && currentChapter?.url && !currentChapter.content);
+  useEffect(() => {
+    if (!alternateRemote || !activeBook || !currentChapter?.url) return;
+    let cancelled = false;
+    const source = sources.find(item => item.id === activeBook.sourceId) ?? {
+      id: activeBook.sourceId, name: activeBook.sourceName, url: activeBook.sourceUrl ?? '', enabled: true
+    };
+    new BookSourceEngine(sources).fetchChapterContent(currentChapter.url, source).then(text => {
+      if (!cancelled) setAlternateText({ key: alternateKey, text });
+    }).catch(error => {
+      if (!cancelled) setAlternateText({ key: alternateKey, error: error instanceof Error ? error.message : '连接书源失败' });
+    });
+    return () => { cancelled = true; };
+  }, [alternateRemote, alternateKey, sources]);
+
   // If Boss Key is Triggered in Web Fallback
   if (isBossHidden) {
     return (
@@ -417,122 +454,17 @@ export default function App() {
     );
   }
 
-  // Chameleon Fullscreen Modes with fallback safeChapter
-  const safeChapter: Chapter = currentChapter || {
-    id: 'demo-chapter',
-    title: '暂无章节',
-    content: '暂无章节内容，请在书架选择书籍或导入本地小说开始阅读。',
-    index: 0
-  };
-
-  if (chameleonMode === 'excel') {
-    return (
-      <ExcelMode
-        currentChapter={safeChapter}
-        onExit={() => setChameleonMode('none')}
-        onNextChapter={handleNextChapter}
-        onPrevChapter={handlePrevChapter}
-      />
-    );
-  }
-
-  if (chameleonMode === 'word') {
-    return (
-      <WordMode
-        currentChapter={safeChapter}
-        onExit={() => setChameleonMode('none')}
-        onNextChapter={handleNextChapter}
-        onPrevChapter={handlePrevChapter}
-      />
-    );
-  }
-
-  if (chameleonMode === 'vscode') {
-    return (
-      <VSCodeMode
-        currentChapter={safeChapter}
-        onExit={() => setChameleonMode('none')}
-        onNextChapter={handleNextChapter}
-        onPrevChapter={handlePrevChapter}
-      />
-    );
-  }
-
-  if (chameleonMode === 'idea') {
-    return (
-      <IdeaMode
-        book={activeBook}
-        onExit={() => setChameleonMode('none')}
-        onNextChapter={handleNextChapter}
-        onPrevChapter={handlePrevChapter}
-      />
-    );
-  }
-
-  if (chameleonMode === 'pdf') {
-    return (
-      <PdfMode
-        currentChapter={safeChapter}
-        onExit={() => setChameleonMode('none')}
-        onNextChapter={handleNextChapter}
-        onPrevChapter={handlePrevChapter}
-      />
-    );
-  }
-
-  if (chameleonMode === 'email') {
-    return (
-      <EmailMode
-        currentChapter={safeChapter}
-        onExit={() => setChameleonMode('none')}
-        onNextChapter={handleNextChapter}
-        onPrevChapter={handlePrevChapter}
-      />
-    );
-  }
-
-  if (chameleonMode === 'chat') {
-    return (
-      <ChatMode
-        currentChapter={safeChapter}
-        onExit={() => setChameleonMode('none')}
-        onNextChapter={handleNextChapter}
-        onPrevChapter={handlePrevChapter}
-      />
-    );
-  }
-
-  if (chameleonMode === 'ppt') {
-    return (
-      <PptMode
-        currentChapter={safeChapter}
-        onExit={() => setChameleonMode('none')}
-        onNextChapter={handleNextChapter}
-        onPrevChapter={handlePrevChapter}
-      />
-    );
-  }
-
-  if (chameleonMode === 'stickynote') {
-    return (
-      <StickyNoteMode
-        currentChapter={safeChapter}
-        onExit={() => setChameleonMode('none')}
-        onNextChapter={handleNextChapter}
-        onPrevChapter={handlePrevChapter}
-      />
-    );
-  }
-
-  if (chameleonMode === 'ticker') {
-    return (
-      <TickerBarMode
-        currentChapter={safeChapter}
-        onExit={() => setChameleonMode('none')}
-        onNextChapter={handleNextChapter}
-        onPrevChapter={handlePrevChapter}
-      />
-    );
+  if (chameleonMode !== 'none') {
+    const result = alternateText?.key === alternateKey ? alternateText : undefined;
+    const chapter = currentChapter && { ...currentChapter, isComic: currentChapter.isComic || activeBook?.isComic,
+      content: currentChapter.content || result?.text };
+    return <ChameleonShell kind={chameleonMode} currentChapter={chapter}
+      onExit={() => setChameleonMode('none')}
+      onNextChapter={handleNextChapter} onPrevChapter={handlePrevChapter}
+      canGoPrev={Boolean(activeBook && activeBook.currentChapterIndex > 0)}
+      canGoNext={Boolean(activeBook && activeBook.currentChapterIndex + 1 < activeBook.chapters.length)}
+      isLoading={alternateRemote && !result} error={result?.error}
+      onRetry={() => retryAlternate(value => value + 1)} />;
   }
 
   // Calculate Active Theme & Glass Classes
@@ -541,7 +473,7 @@ export default function App() {
 
   return (
     <div
-      className={`app-root ${themeClass}`}
+      className={`app-root reader-workspace ${themeClass}`}
       onMouseEnter={handleWindowMouseEnter}
       onMouseLeave={handleWindowMouseLeave}
       style={{
@@ -574,7 +506,7 @@ export default function App() {
         style={{ display: 'none' }}
       />
 
-      {/* Dynamic Liquid Glass Tab Bar with Android Drag Handle */}
+      <div style={{ display: 'contents' }} inert={isDrawerOpen || showOnboarding || showCloseConfirmModal || showShortcutsModal}>
       <FloatingTabBar
         books={books}
         openTabIds={openTabIds}
@@ -595,7 +527,6 @@ export default function App() {
         onToggleAlwaysOnTop={() => {
           const newVal = !stealthConfig.alwaysOnTop;
           setStealthConfig((prev) => ({ ...prev, alwaysOnTop: newVal }));
-          windowControls.setAlwaysOnTop(newVal);
         }}
         isFadeLocked={isFadeLocked}
         onToggleFadeLock={() => setIsFadeLocked((prev) => !prev)}
@@ -623,62 +554,18 @@ export default function App() {
             }}
           />
         ) : (
-          <div
-            className="reader-welcome"
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              height: '100%',
-              gap: '18px',
-              padding: '24px',
-              textAlign: 'center'
-            }}
-          >
-            <CuteAppIcon size={80} />
-            <div>
-              <div style={{ fontSize: '18px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '6px' }}>
-                欢迎使用 摸鱼阅读
-              </div>
-              <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', maxWidth: '340px', lineHeight: '1.5' }}>
-                把小说、漫画和书签收进一个安静的阅读空间。
-              </div>
-            </div>
-
-            <div className="reader-welcome-actions" style={{ display: 'flex', gap: '10px' }}>
-              <button
-                onClick={() => {
-                  if (isTauri()) {
-                    handleImportLocalFile();
-                  } else {
-                    document.getElementById('html5-file-input')?.click();
-                  }
-                }}
-                className="frosted-btn frosted-btn-primary"
-                style={{ padding: '8px 16px', fontSize: '13px' }}
-              >
-                <Upload size={14} />
-                <span>导入本地图书</span>
-              </button>
-
-              <button
-                onClick={() => { setDrawerSearchRequest(value => value + 1); setIsDrawerOpen(true); }}
-                className="frosted-btn"
-                style={{ padding: '8px 14px', fontSize: '13px' }}
-              >
-                <Plus size={14} />
-                <span>全网搜书 & 书源</span>
-              </button>
-            </div>
-          </div>
+          <ReaderHome books={books} onOpen={handleSelectBook}
+            onImport={() => { if (isTauri()) void handleImportLocalFile(); else document.getElementById('html5-file-input')?.click(); }}
+            onSearch={() => { setDrawerRequest({ tab: 'search' }); setIsDrawerOpen(true); }}
+            onLibrary={() => { setDrawerRequest({ tab: 'bookshelf' }); setIsDrawerOpen(true); }} />
         )}
       </div>
 
-      {/* Glassmorphic Side Drawer */}
+      </div>
+
       <GlassDrawer
         isOpen={isDrawerOpen}
-        searchRequest={drawerSearchRequest}
+        searchRequest={drawerRequest}
         onClose={() => setIsDrawerOpen(false)}
         books={books}
         activeBook={activeBook}
@@ -725,6 +612,12 @@ export default function App() {
         onOpenShortcuts={() => setShowShortcutsModal(true)}
         todayReadingMinutes={Math.floor(todayReadingSeconds / 60)}
       />
+
+      {notice && <div className="reader-notice" data-error={notice.error || undefined}>
+        {notice.error ? <CircleAlert size={18} /> : <CheckCircle2 size={18} />}
+        <span role={notice.error ? 'alert' : 'status'}>{notice.text}</span>
+        <button aria-label="关闭提示" onClick={() => setNotice(null)}><X size={16} /></button>
+      </div>}
 
       {/* Close Action Preference Confirmation Modal (Tray vs Exit) */}
       <CloseConfirmModal

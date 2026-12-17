@@ -50,7 +50,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $package = Get-Content -Raw package.json | ConvertFrom-Json
           $tauri = Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json
-          $cargo = Get-Content -Raw src-tauri/Cargo.toml
+          $cargo = (Get-Content -Raw src-tauri/Cargo.toml) -replace "`r`n", "`n"
           $version = $package.version
           $tag = "v$version"
           if ($version -notmatch '^\d+\.\d+\.\d+$' -or $tauri.version -ne $version -or $cargo -notmatch ('(?m)^version = "' + [regex]::Escape($version) + '"$')) {

@@ -322,7 +322,8 @@ export const HUDControls: React.FC<HUDControlsProps> = ({
               onClick={onBatchCache}
               className="frosted-btn"
               style={{ padding: '4px 6px', borderRadius: '9999px', flexShrink: 0 }}
-              data-tooltip="全书离线一键批量缓存"
+              aria-label="离线阅读"
+              data-tooltip="离线阅读与缓存管理"
               data-tooltip-pos="top"
             >
               <DownloadCloud size={13} />

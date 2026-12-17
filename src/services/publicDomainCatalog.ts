@@ -10,6 +10,10 @@ const works = [
   { title: '三国演义', page: '三國演義', author: '罗贯中', aliases: ['羅貫中', '三国', '三國'], length: 120 },
   { title: '水浒传', page: '水滸傳_(100回本)', author: '施耐庵', aliases: ['水滸傳', '水浒', '水滸'], length: 100 },
   { title: '儒林外史', page: '儒林外史', author: '吴敬梓', aliases: ['吳敬梓'], length: 56 },
+  { title: '镜花缘', page: '鏡花緣', author: '李汝珍', aliases: ['镜花', '鏡花'], length: 100 },
+  { title: '儿女英雄传', page: '兒女英雄傳', author: '文康', aliases: ['儿女英雄', '兒女英雄'], length: 40 },
+  { title: '二十年目睹之怪现状', page: '二十年目睹之怪現狀', author: '吴趼人', aliases: ['吳趼人', '怪现状', '怪現狀'], length: 108 },
+  { title: '老残游记', page: '老殘遊記', author: '刘鹗', aliases: ['劉鶚', '老残', '老殘'], length: 20 },
 ] as const;
 
 const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[\s《》「」]+/g, '');
@@ -75,6 +79,16 @@ export function wikiApiUrl(page: string): string {
   return WIKI + '/w/rest.php/v1/page/' + encodeURIComponent(page) + '/html';
 }
 
+function wikiChapterNumber(path: string): number {
+  const numeric = /^第(\d{1,3})回$/.exec(path);
+  if (numeric) return Number(numeric[1]);
+  const digits = '一二三四五六七八九';
+  const single = /^第([一二三四五六七八九])回$/.exec(path);
+  if (single) return digits.indexOf(single[1]) + 1;
+  const tens = /^第([二三四五六七八九]?)十([一二三四五六七八九]?)回$/.exec(path);
+  return tens ? ((digits.indexOf(tens[1] || '一') + 1) * 10 + (tens[2] ? digits.indexOf(tens[2]) + 1 : 0)) : 0;
+}
+
 export function parseWikiToc(root: ParentNode, page: string): Chapter[] {
   const work = works.find(entry => entry.page === page);
   if (!work) return [];
@@ -84,9 +98,7 @@ export function parseWikiToc(root: ParentNode, page: string): Chapter[] {
     let path: string | null = null;
     try { path = parseWikiPage(new URL(href, WIKI + '/wiki/').href); } catch {}
     if (!path?.startsWith(page + '/')) continue;
-    const match = /^第(\d{1,3})回$/.exec(path.slice(page.length + 1));
-    if (!match) continue;
-    const number = Number(match[1]);
+    const number = wikiChapterNumber(path.slice(page.length + 1));
     if (number < 1 || number > work.length || entries.has(number)) continue;
     const title = el.textContent?.replace(/\s+/g, ' ').trim() || `第${number}回`;
     entries.set(number, { title, url: wikiUrl(path) });

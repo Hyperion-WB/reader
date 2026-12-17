@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Book, Bookmark, BookSource, ChameleonModeType, StealthConfig, ThemeConfig } from '../types/reader';
 import { BookshelfView } from './Drawer/BookshelfView';
+import { ReadingHistoryView } from './Drawer/ReadingHistoryView';
+import type { ReadingPlace } from '../services/readingHistory';
 import { TocView } from './Drawer/TocView';
 import { BookmarksView } from './Drawer/BookmarksView';
 import { OnlineSearchView } from './Drawer/OnlineSearchView';
@@ -9,6 +11,7 @@ import { StyleStudioView } from './Drawer/StyleStudioView';
 import { StealthConsoleView } from './Drawer/StealthConsoleView';
 import { ReadingHeatmapView } from './Drawer/ReadingHeatmapView';
 import {
+  Clock3,
   Library,
   ListTree,
   Bookmark as BookmarkIcon,
@@ -22,7 +25,7 @@ import {
   X
 } from 'lucide-react';
 
-export type DrawerTab = 'bookshelf' | 'toc' | 'bookmarks' | 'search' | 'sources' | 'style' | 'stealth' | 'stats';
+export type DrawerTab = 'bookshelf' | 'toc' | 'bookmarks' | 'history' | 'search' | 'sources' | 'style' | 'stealth' | 'stats';
 
 interface GlassDrawerProps {
   isOpen: boolean;
@@ -32,9 +35,13 @@ interface GlassDrawerProps {
   activeBook: Book | null;
   activeBookId: string | null;
   bookmarks: Bookmark[];
+  readingHistory: ReadingPlace[];
+  onRestorePlace: (place: ReadingPlace) => void;
+  onRemovePlace: (place: ReadingPlace) => void;
   sources: BookSource[];
   themeConfig: ThemeConfig;
   stealthConfig: StealthConfig;
+  onOpenOffline: (id: string) => void;
   onSelectBook: (id: string) => void;
   onDeleteBook: (id: string) => void;
   onImportLocal: () => void;
@@ -61,10 +68,14 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
   activeBook,
   activeBookId,
   bookmarks,
+  readingHistory,
+  onRestorePlace,
+  onRemovePlace,
   sources,
   themeConfig,
   stealthConfig,
   onSelectBook,
+  onOpenOffline,
   onDeleteBook,
   onImportLocal,
   onSelectChapter,
@@ -100,6 +111,7 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
     { id: 'bookshelf', label: '书架', icon: <Library size={13} /> },
     { id: 'toc', label: '目录', icon: <ListTree size={13} /> },
     { id: 'bookmarks', label: '书签', icon: <BookmarkIcon size={13} /> },
+    { id: 'history', label: '历史', icon: <Clock3 size={13} /> },
     { id: 'search', label: '搜书', icon: <Search size={13} /> },
     { id: 'sources', label: '书源', icon: <Globe size={13} /> },
     { id: 'style', label: '排版', icon: <Palette size={13} /> },
@@ -109,9 +121,9 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
 
   const activeItem = navItems.find(item => item.id === activeTab)!;
   const sections = [
-    { title: '阅读', tabs: navItems.slice(0, 3) },
-    { title: '发现', tabs: navItems.slice(3, 5) },
-    { title: '偏好', tabs: navItems.slice(5) }
+    { title: '阅读', tabs: navItems.slice(0, 4) },
+    { title: '发现', tabs: navItems.slice(4, 6) },
+    { title: '偏好', tabs: navItems.slice(6) }
   ];
 
   return (
@@ -156,6 +168,7 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
             </div>)}
           </nav>
           <div className="reading-panel-content tauri-no-drag">
+          <div className="reading-view-transition" key={activeTab}>
           {activeTab === 'bookshelf' && (
             <BookshelfView
               books={books}
@@ -167,6 +180,7 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
               onDeleteBook={onDeleteBook}
               onImportLocal={onImportLocal}
               onOpenSearch={() => setActiveTab('search')}
+              onOpenOffline={onOpenOffline}
               onUpdateBookCover={onUpdateBookCover}
             />
           )}
@@ -193,6 +207,8 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
               onDeleteBookmark={onDeleteBookmark}
             />
           )}
+
+          {activeTab === 'history' && <ReadingHistoryView books={books} entries={readingHistory} onOpen={onRestorePlace} onRemove={onRemovePlace} />}
 
           {activeTab === 'search' && (
             <OnlineSearchView
@@ -234,6 +250,7 @@ export const GlassDrawer: React.FC<GlassDrawerProps> = ({
               todayReadingMinutes={todayReadingMinutes || 0}
             />
           )}
+          </div>
         </div>
         </div>
       </div>

@@ -323,119 +323,28 @@ body, html {
   box-shadow: 0 0 0 2px var(--accent-shadow);
 }
 
-/* Keyframe Animations with Silky iOS Spring Curves */
-@keyframes iosDrawerSlideIn {
-  0% {
-    transform: translateX(-36px) scale(0.96);
-    opacity: 0;
-    filter: blur(4px);
-  }
-  100% {
-    transform: translateX(0) scale(1);
-    opacity: 1;
-    filter: blur(0);
-  }
+/* Compositor-only motion: no layout, blur, or spring overshoot while reading. */
+:root {
+  --reader-motion-ease: cubic-bezier(.22,.72,.2,1);
+  --reader-motion-quick: 155ms;
+  --reader-motion-panel: 215ms;
 }
-
-.animate-ios-drawer {
-  animation: iosDrawerSlideIn 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-@keyframes iosSpringIn {
-  0% {
-    opacity: 0;
-    transform: scale(0.92) translateY(8px);
-  }
-  68% {
-    opacity: 1;
-    transform: scale(1.015) translateY(-1.5px);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
-}
-
-.animate-ios-spring {
-  animation: iosSpringIn 0.28s cubic-bezier(0.34, 1.36, 0.64, 1) forwards;
-  will-change: transform, opacity;
-  transform: translate3d(0, 0, 0);
-  backface-visibility: hidden;
-}
-
-@keyframes hudFloatIn {
-  0% {
-    opacity: 0;
-    transform: translateY(24px) scale(0.92);
-  }
-  68% {
-    transform: translateY(-3px) scale(1.015);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-.animate-hud-float {
-  animation: hudFloatIn 0.32s cubic-bezier(0.34, 1.36, 0.64, 1) forwards;
-  will-change: transform, opacity;
-  transform: translate3d(0, 0, 0);
-  backface-visibility: hidden;
-}
-
-@keyframes chapterFadeIn {
-  0% {
-    opacity: 0.2;
-    transform: translateY(8px) scale(0.99);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-.animate-chapter-fade {
-  animation: chapterFadeIn 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform, opacity;
-  transform: translate3d(0, 0, 0);
-  backface-visibility: hidden;
-}
-
-/* Page Turn Slide Animations */
-@keyframes pageSlideNext {
-  0% {
-    opacity: 0.15;
-    transform: translate3d(36px, 0, 0);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-@keyframes pageSlidePrev {
-  0% {
-    opacity: 0.15;
-    transform: translate3d(-36px, 0, 0);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-.page-anim-next {
-  animation: pageSlideNext 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform, opacity;
-  transform: translate3d(0, 0, 0);
-}
-
-.page-anim-prev {
-  animation: pageSlidePrev 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform, opacity;
-  transform: translate3d(0, 0, 0);
-}
+@keyframes reader-enter-side { from { opacity:.86; transform:translateX(-10px); } }
+@keyframes reader-enter-up { from { opacity:.55; transform:translateY(6px); } }
+@keyframes reader-enter-text { from { opacity:.72; transform:translateY(3px); } }
+@keyframes reader-page-next { from { opacity:.70; transform:translateX(13px); } }
+@keyframes reader-page-prev { from { opacity:.70; transform:translateX(-13px); } }
+@keyframes reader-page-fade { from { opacity:.65; } }
+@keyframes reader-page-fold-next { from { opacity:.68; transform:perspective(900px) rotateY(-6deg) translateX(8px); } }
+@keyframes reader-page-fold-prev { from { opacity:.68; transform:perspective(900px) rotateY(6deg) translateX(-8px); } }
+.animate-ios-drawer { animation:reader-enter-side var(--reader-motion-panel) var(--reader-motion-ease); }
+.animate-ios-spring,.animate-hud-float { animation:reader-enter-up var(--reader-motion-panel) var(--reader-motion-ease); }
+.animate-chapter-fade { animation:reader-enter-text var(--reader-motion-quick) var(--reader-motion-ease); }
+.page-anim-next { animation:reader-page-next .21s var(--reader-motion-ease); }
+.page-anim-prev { animation:reader-page-prev .21s var(--reader-motion-ease); }
+.page-anim-fade { animation:reader-page-fade .19s var(--reader-motion-ease); }
+.page-anim-fold-next { transform-origin:left center; animation:reader-page-fold-next .235s var(--reader-motion-ease); }
+.page-anim-fold-prev { transform-origin:right center; animation:reader-page-fold-prev .235s var(--reader-motion-ease); }
 
 /* Custom Sleek Scrollbar */
 ::-webkit-scrollbar {

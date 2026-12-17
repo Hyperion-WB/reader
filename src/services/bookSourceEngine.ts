@@ -3,6 +3,11 @@ import { universalFetch, decodeResponseText, isTauri } from './tauriBridge';
 import { isGutenbergSource, isPublicDomainSource, isWikisourceSource, parseGutenbergBookUrl, parseGutenbergToc, parseWikiPage, parseWikiToc, searchPublicDomainCatalog, wikiApiUrl } from './publicDomainCatalog';
 import { enabledSearchSources } from './searchPolicy';
 
+export type SourceCheckKind = 'ok' | 'empty' | 'network' | 'search-rule' | 'toc-rule' | 'uncertain' | 'cooldown' | 'unsupported';
+export interface SourceCheck { kind: SourceCheckKind; ms: number; detail?: string }
+const sourceFailures = new Map<string, number>();
+const COOLDOWN_MS = 30_000;
+
 export class BookSourceEngine {
   private sources: BookSource[] = [];
   private gutenbergCache = new Map<string, Document>();
@@ -171,21 +176,39 @@ export class BookSourceEngine {
     keyword: string,
     onProgress?: (results: SearchResultItem[]) => void,
     onFinish?: (total: number, completed: number) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onCheck?: (source: BookSource, check: SourceCheck) => void,
+    forceCheck = false
   ): Promise<SearchResultItem[]> {
     const cleanKeyword = keyword.trim();
     if (!cleanKeyword) return [];
 
-    const candidateSources = enabledSearchSources(this.sources);
+    const candidateSources = enabledSearchSources(this.sources).sort((a, b) => Number(isPublicDomainSource(b)) - Number(isPublicDomainSource(a)));
     if (!candidateSources.length) throw new Error('未启用可搜索的书源。请先在书源管理中启用或导入书源。');
     signal?.throwIfAborted();
     const aggregatedResults: SearchResultItem[] = [];
     const seenTitles = new Set<string>();
     let completed = 0;
+    const deadline = Date.now() + 9000;
     const searchSource = async (source: BookSource) => {
       if (signal?.aborted) return;
+      const started = Date.now();
+      const key = JSON.stringify([source.id, source.url, source.rule?.searchUrl, source.rule?.ruleSearch]);
+      let reachedBody = false;
+      function report(kind: SourceCheckKind, detail?: string) {
+        if (signal?.aborted) return;
+        if (kind === 'ok' || kind === 'empty') { completed++; sourceFailures.delete(key); }
+        if (kind === 'network' || kind === 'search-rule') {
+          if (sourceFailures.size >= 512) sourceFailures.delete(sourceFailures.keys().next().value!);
+          sourceFailures.set(key, Date.now() + COOLDOWN_MS);
+        }
+        onCheck?.(source, {kind, detail, ms: Date.now() - started});
+      }
+      if (!forceCheck && (sourceFailures.get(key) ?? 0) > started) { report('cooldown'); return; }
+      if (!forceCheck && deadline - started < 200 && !isPublicDomainSource(source)) { report('uncertain','已到本轮搜索时限'); return; }
       try {
         if (isPublicDomainSource(source)) {
+          if (isGutenbergSource(source) && !isTauri()) { report('unsupported','仅支持桌面客户端'); return; }
           const hits = isGutenbergSource(source) && !isTauri() ? [] : searchPublicDomainCatalog(cleanKeyword, source);
           for (const hit of hits) {
             const uniqueKey = `${hit.title.toLowerCase()}-${hit.author.toLowerCase()}`;
@@ -194,12 +217,12 @@ export class BookSourceEngine {
               aggregatedResults.push(hit);
             }
           }
-          completed++;
+          report(hits.length ? 'ok' : 'empty');
           if (hits.length) onProgress?.([...aggregatedResults]);
           return;
         }
         let rawSearchRule = source.rule?.searchUrl || '';
-        if (!rawSearchRule) return;
+        if (!rawSearchRule) { report('search-rule','缺少搜索地址'); return; }
 
         let method = 'GET';
         let requestBody: any = undefined;
@@ -258,7 +281,7 @@ export class BookSourceEngine {
         const cancel = () => controller.abort();
         signal?.addEventListener('abort', cancel, { once: true });
         if (signal?.aborted) cancel();
-        const timeoutId = setTimeout(cancel, 8000);
+        const timeoutId = setTimeout(cancel, forceCheck ? 5000 : Math.max(200, Math.min(6500, deadline - Date.now())));
         let responseText: string;
         try {
           const response = await universalFetch(targetUrl, {
@@ -267,12 +290,15 @@ export class BookSourceEngine {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           responseText = await decodeResponseText(response);
           controller.signal.throwIfAborted();
-          completed++;
+          reachedBody = true;
         } finally {
           clearTimeout(timeoutId);
           signal?.removeEventListener('abort', cancel);
         }
-        if (!responseText.trim()) return;
+        if (!responseText.trim()) { report('uncertain','站点返回空白页面'); return; }
+        let explicitEmpty = false;
+        let foundRecord = false;
+        let selectorFailed = false;
 
         const sourceResults: SearchResultItem[] = [];
 
@@ -288,7 +314,7 @@ export class BookSourceEngine {
 
         if (isJson && jsonData) {
           // Parse JSON Books List
-          let rawList: any[] = [];
+          let rawList: any[] | undefined;
           if (Array.isArray(jsonData)) {
             rawList = jsonData;
           } else if (Array.isArray(jsonData.data)) {
@@ -307,7 +333,9 @@ export class BookSourceEngine {
             rawList = jsonData.data.books;
           }
 
-          for (const item of rawList) {
+          explicitEmpty = rawList?.length === 0;
+          selectorFailed = !rawList;
+          for (const item of rawList ?? []) {
             if (!item || typeof item !== 'object') continue;
 
             const title = BookSourceEngine.extractFromJson(item, [
@@ -378,6 +406,7 @@ export class BookSourceEngine {
               const fullCoverUrl = cover ? BookSourceEngine.resolveUrl(cover, source.url) : undefined;
               const uniqueKey = `${title.toLowerCase()}-${(author || '').toLowerCase()}`;
 
+              foundRecord = true;
               if (!seenTitles.has(uniqueKey)) {
                 seenTitles.add(uniqueKey);
                 const searchItem: SearchResultItem = {
@@ -400,6 +429,7 @@ export class BookSourceEngine {
           // Parse HTML DOM
           const parser = new DOMParser();
           const doc = parser.parseFromString(responseText, 'text/html');
+          explicitEmpty = [...doc.querySelectorAll('.search-empty, .no-result, .no-results, .empty-result')].some(el => /无结果|未找到|没有找到|暂无|no results|not found/i.test(el.textContent ?? ''));
 
           // 1. Check if page is directly a redirected Book Detail Page (Common on Biquge/69shu for exact book matches)
           const ogTitle =
@@ -421,7 +451,8 @@ export class BookSourceEngine {
           if (ogTitle && (ogTitle.toLowerCase().includes(cleanKeyword.toLowerCase()) || cleanKeyword.toLowerCase().includes(ogTitle.toLowerCase()))) {
             const fullCoverUrl = ogCover ? BookSourceEngine.resolveUrl(ogCover, targetUrl) : undefined;
             const uniqueKey = `${ogTitle.toLowerCase()}-${(ogAuthor || '').toLowerCase()}`;
-            if (!seenTitles.has(uniqueKey)) {
+            foundRecord = true;
+              if (!seenTitles.has(uniqueKey)) {
               seenTitles.add(uniqueKey);
               const searchItem: SearchResultItem = {
                 title: ogTitle,
@@ -446,7 +477,7 @@ export class BookSourceEngine {
           let items: NodeListOf<Element> | Element[] = [];
           try {
             items = doc.querySelectorAll(bookListSelector);
-          } catch {}
+          } catch { selectorFailed = true; }
 
           if (items.length === 0) {
             items = Array.from(doc.querySelectorAll('a')).filter(
@@ -488,6 +519,7 @@ export class BookSourceEngine {
               const cleanAuthor = author ? author.replace(/^作\s*者[：:]\s*/, '').trim() : '未知作者';
               const uniqueKey = `${title.toLowerCase()}-${cleanAuthor.toLowerCase()}`;
 
+              foundRecord = true;
               if (!seenTitles.has(uniqueKey)) {
                 seenTitles.add(uniqueKey);
                 const searchItem: SearchResultItem = {
@@ -508,11 +540,12 @@ export class BookSourceEngine {
           });
         }
 
+        report(foundRecord ? 'ok' : explicitEmpty ? 'empty' : selectorFailed ? 'search-rule' : 'uncertain', foundRecord || explicitEmpty ? undefined : '网站有响应，但无法确认搜索结果结构');
         if (sourceResults.length > 0 && onProgress && !signal?.aborted) {
           onProgress([...aggregatedResults]);
         }
-      } catch {
-        // Other sources can still succeed when one is offline.
+      } catch (error) {
+        report(reachedBody ? 'search-rule' : 'network', error instanceof Error && /^HTTP \d{3}$/.test(error.message) ? error.message : undefined);
       }
     };
     const pool = Math.min(6, candidateSources.length);
@@ -521,14 +554,31 @@ export class BookSourceEngine {
       while (!signal?.aborted && next < candidateSources.length) await searchSource(candidateSources[next++]);
     }));
     signal?.throwIfAborted();
-    if (!completed) throw new Error('所有已启用的书源均未响应。请检查网络或稍后重试。');
+    if (!completed && !onCheck) throw new Error('未能确认书源搜索结果，请检查书源或网络。');
     onFinish?.(candidateSources.length, completed);
     return aggregatedResults;
   }
 
-  private async fetchBookText(url: string, source: BookSource): Promise<string> {
+  public async checkSource(source: BookSource, keyword: string): Promise<SourceCheck> {
+    if (!source.rule?.searchUrl && !isPublicDomainSource(source)) return {kind: 'search-rule', ms: 0, detail: '缺少搜索地址'};
+    const started = Date.now();
+    const checker = new BookSourceEngine([{...source, enabled: true}]);
+    let check: SourceCheck = {kind: 'uncertain', ms: 0};
+    const results = await checker.searchAcrossSources(keyword, undefined, undefined, undefined, (_src, result) => {check = result;}, true);
+    if (!results[0]) return check;
+    try {
+      const chapters = await checker.fetchToc(results[0].detailUrl, source, 5500, true);
+      return { kind: chapters.length ? 'ok' : 'toc-rule', ms: Date.now() - started, detail: chapters.length ? '首个结果目录：' + chapters.length + ' 章' : '首个结果未解析出目录' };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      const network = /HTTP|响应超时|fetch|network|connect/i.test(message);
+      return {kind: network ? 'network' : 'toc-rule', ms: Date.now() - started, detail: '首个结果目录：' + (network ? '连接失败' : '未解析出章节')};
+    }
+  }
+
+  private async fetchBookText(url: string, source: BookSource, timeoutMs = 16000): Promise<string> {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 16000);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await universalFetch(url, {
         headers: { Accept: 'application/json, text/html, application/xhtml+xml, */*', ...source.customHeaders },
@@ -545,20 +595,20 @@ export class BookSourceEngine {
     } finally { clearTimeout(timeout); }
   }
 
-  private async fetchWikiDocument(url: string, source: BookSource): Promise<Element> {
+  private async fetchWikiDocument(url: string, source: BookSource, timeoutMs?: number): Promise<Element> {
     const page = parseWikiPage(url);
     if (!page) throw new Error('无效的维基文库页面地址');
-    const html = await this.fetchBookText(wikiApiUrl(page), source);
+    const html = await this.fetchBookText(wikiApiUrl(page), source, timeoutMs);
     const output = new DOMParser().parseFromString(html, 'text/html').querySelector('.mw-parser-output');
     if (!output) throw new Error('维基文库页面暂无可读取内容');
     return output;
   }
 
-  private async fetchGutenbergDocument(base: string, source: BookSource): Promise<Document> {
+  private async fetchGutenbergDocument(base: string, source: BookSource, timeoutMs?: number): Promise<Document> {
     const cached = this.gutenbergCache.get(base);
     if (cached) return cached;
     if (!isTauri()) throw new Error('古登堡计划书源仅支持桌面客户端');
-    const html = await this.fetchBookText(base, source);
+    const html = await this.fetchBookText(base, source, timeoutMs);
     const doc = new DOMParser().parseFromString(html, 'text/html');
     if (!doc.querySelector('div.chapter h2 [id]')) throw new Error('古登堡计划未返回有效目录');
     this.gutenbergCache.set(base, doc);
@@ -566,21 +616,21 @@ export class BookSourceEngine {
   }
 
   // Fetch TOC (Table of Contents) from Online Source (Supports both HTML and JSON APIs)
-  public async fetchToc(bookUrl: string, source: BookSource): Promise<Chapter[]> {
+  public async fetchToc(bookUrl: string, source: BookSource, timeoutMs?: number, strictSelectors = false): Promise<Chapter[]> {
     const resolvedUrl = BookSourceEngine.resolveUrl(bookUrl, source.url);
     if (isGutenbergSource(source)) {
       const target = parseGutenbergBookUrl(resolvedUrl);
       if (!target) throw new Error('无效的公版目录地址');
-      return parseGutenbergToc(await this.fetchGutenbergDocument(target.base, source), target.base);
+      return parseGutenbergToc(await this.fetchGutenbergDocument(target.base, source, timeoutMs), target.base);
     }
     if (isWikisourceSource(source)) {
       const page = parseWikiPage(resolvedUrl);
       if (!page) throw new Error('无效的维基文库目录地址');
-      const chapters = parseWikiToc(await this.fetchWikiDocument(resolvedUrl, source), page);
+      const chapters = parseWikiToc(await this.fetchWikiDocument(resolvedUrl, source, timeoutMs), page);
       if (!chapters.length) throw new Error('未找到此作品的有效目录，请稍后重试');
       return chapters;
     }
-    const responseText = await this.fetchBookText(resolvedUrl, source);
+    const responseText = await this.fetchBookText(resolvedUrl, source, timeoutMs);
     const chapters: Chapter[] = [];
 
     // Check if JSON TOC
@@ -643,7 +693,7 @@ export class BookSourceEngine {
         items = doc.querySelectorAll(chapterListSelector);
       } catch {}
 
-      if (items.length === 0) {
+      if (!strictSelectors && items.length === 0) {
         items = doc.querySelectorAll('a[href*="read"], a[href*="chapter"], a[href*="html"]');
       }
 

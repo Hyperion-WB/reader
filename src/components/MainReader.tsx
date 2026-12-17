@@ -8,7 +8,9 @@ import { TTSService } from '../services/ttsService';
 import { ShortcutsModal } from './ShortcutsModal';
 import { ChapterSearchBar } from './ChapterSearchBar';
 import { SourceSwitcherModal } from './SourceSwitcherModal';
-import { Loader2, BookmarkPlus, Pause, Bookmark as BookmarkIcon, DownloadCloud, Image as ImageIcon } from 'lucide-react';
+import { OfflineBookModal } from './OfflineBookModal';
+import { readOfflineChapter } from '../services/offlineChapters';
+import { Loader2, BookmarkPlus, Pause, Bookmark as BookmarkIcon, Image as ImageIcon } from 'lucide-react';
 
 interface MainReaderProps {
   book: Book;
@@ -20,6 +22,7 @@ interface MainReaderProps {
   onNextChapter: () => void;
   onPrevChapter: () => void;
   onJumpChapter: (index: number) => void;
+  onBeforeComicJump?: () => void;
   onSwitchBookSource?: (updatedBook: Book) => void;
 }
 
@@ -33,6 +36,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
   onNextChapter,
   onPrevChapter,
   onJumpChapter,
+  onBeforeComicJump,
   onSwitchBookSource
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -86,7 +90,6 @@ export const MainReader: React.FC<MainReaderProps> = ({
       setCurrentChapterContent(content);
       setLoadedLocation(readingLocation);
     };
-    let fetched = false;
     const loadChapter = async () => {
       setLoadingContent(false);
       setLoadedLocation(null);
@@ -100,40 +103,18 @@ export const MainReader: React.FC<MainReaderProps> = ({
         setCurrentChapterContent('');
         setLoadingContent(true);
         try {
-          const source = sources.find((s) => s.id === book.sourceId) || {
-            id: book.sourceId,
-            name: book.sourceName,
-            url: book.sourceUrl || '',
-            enabled: true
+          const offline = !isComicReader ? await readOfflineChapter(book, currentChapter).catch(() => null) : null;
+          if (isCancelled) return;
+          if (offline !== null) { acceptContent(offline); return; }
+          const source = sources.find(s => s.id === book.sourceId) || {
+            id: book.sourceId, name: book.sourceName, url: book.sourceUrl || '', enabled: true
           };
-
-          const engine = new BookSourceEngine(sources);
-          const content = await engine.fetchChapterContent(currentChapter.url, source);
-          if (!isCancelled) {
-            fetched = true;
-            acceptContent(content);
-            currentChapter.content = content; // cache in memory
-          }
+          const content = await new BookSourceEngine(sources).fetchChapterContent(currentChapter.url, source);
+          if (!isCancelled) acceptContent(content);
         } catch (err: any) {
           if (!isCancelled) setChapterError({ location: readingLocation, text: err.message || '连接书源失败' });
         } finally {
-          if (!isCancelled) {
-            setLoadingContent(false);
-            // Intelligent Background Prefetch for Next Chapter (0ms instant page flip)
-            const nextChapter = book.chapters[book.currentChapterIndex + 1];
-            if (fetched && nextChapter && !nextChapter.content && nextChapter.url) {
-              const source = sources.find((s) => s.id === book.sourceId) || {
-                id: book.sourceId,
-                name: book.sourceName,
-                url: book.sourceUrl || '',
-                enabled: true
-              };
-              const engine = new BookSourceEngine(sources);
-              engine.fetchChapterContent(nextChapter.url, source).then((nextContent) => {
-                if (!isCancelled && nextContent) nextChapter.content = nextContent;
-              }).catch(() => {});
-            }
-          }
+          if (!isCancelled) setLoadingContent(false);
         }
       } else {
         acceptContent(currentChapter.content || '(本章暂无内容)');
@@ -258,7 +239,24 @@ export const MainReader: React.FC<MainReaderProps> = ({
 
   const pageCount = isComicRtl ? Math.max(1, comicImages.length) : pages.length;
   const [currentPage, setCurrentPage] = useState<number>(0);
+  const [comicPageInput, setComicPageInput] = useState('');
+  const jumpComicPage = (event: React.FormEvent) => {
+    event.preventDefault();
+    const page = Number(comicPageInput) - 1;
+    if (!isComicRtl || !comicPageInput.trim() || !Number.isInteger(page) || page < 0 || page >= pageCount || page === currentPage) return;
+    onBeforeComicJump?.();
+    setPageTurnDir(page > currentPage ? 'next' : 'prev');
+    setCurrentPage(page);
+    setComicPageInput('');
+    onUpdateBookProgress(book.currentChapterIndex, (page + 1) * 100 / pageCount);
+  };
+  useEffect(() => setComicPageInput(''), [readingLocation, isComicRtl]);
+
   const [pageTurnDir, setPageTurnDir] = useState<'next' | 'prev' | null>(null);
+  const pageMotionClass = !pageTurnDir ? 'animate-chapter-fade' :
+    themeConfig.pageTurnAnimation === 'fade' ? 'page-anim-fade' :
+    themeConfig.pageTurnAnimation === '3d-flip' ? `page-anim-fold-${pageTurnDir}` : `page-anim-${pageTurnDir}`;
+
 
   // Restore only after this chapter has rendered, not on every scroll progress event.
   useLayoutEffect(() => {
@@ -276,11 +274,11 @@ export const MainReader: React.FC<MainReaderProps> = ({
   }, [readingLocation, loadedLocation, isPaginated, pageCount]);
 
   const handleNextPage = useCallback(() => {
-    setPageTurnDir('next');
     if (currentPage < pageCount - 1) {
+      setPageTurnDir('next');
       const nextP = currentPage + 1;
       setCurrentPage(nextP);
-      const progress = Math.round(((nextP + 1) / pageCount) * 100);
+      const progress = (nextP + 1) * 100 / pageCount;
       onUpdateBookProgress(book.currentChapterIndex, progress);
     } else {
       if (book.currentChapterIndex < book.chapters.length - 1) {
@@ -290,11 +288,11 @@ export const MainReader: React.FC<MainReaderProps> = ({
   }, [currentPage, pageCount, book.currentChapterIndex, book.chapters.length, onNextChapter, onUpdateBookProgress]);
 
   const handlePrevPage = useCallback(() => {
-    setPageTurnDir('prev');
     if (currentPage > 0) {
+      setPageTurnDir('prev');
       const prevP = currentPage - 1;
       setCurrentPage(prevP);
-      const progress = Math.round(((prevP + 1) / pageCount) * 100);
+      const progress = (prevP + 1) * 100 / pageCount;
       onUpdateBookProgress(book.currentChapterIndex, progress);
     } else {
       if (book.currentChapterIndex > 0) {
@@ -726,11 +724,18 @@ export const MainReader: React.FC<MainReaderProps> = ({
                 <span aria-live="polite">第 {currentPage + 1} / {pageCount} 页</span>
                 <button className="frosted-btn" onClick={handlePrevPage}
                   disabled={currentPage === 0 && book.currentChapterIndex === 0}>上一页 →</button>
+                {pageCount > 1 && <form className="reader-comic-page-jump" onSubmit={jumpComicPage}>
+                  <input type="number" min={1} max={pageCount} step={1} required inputMode="numeric"
+                    aria-label="漫画跳转页码" placeholder={String(currentPage + 1)}
+                    className="frosted-input" value={comicPageInput} onChange={event => setComicPageInput(event.target.value)} />
+                  <button type="submit" className="frosted-btn">跳页</button>
+                </form>}
               </nav>
             )}
             {(isComicRtl ? comicImages.slice(currentPage, currentPage + 1) : comicImages).map((imgSrc, imgIdx) => (
               <div
                 key={isComicRtl ? currentPage : imgIdx}
+                className={isComicRtl ? pageMotionClass : undefined}
                 style={{
                   width: '100%',
                   display: 'flex',
@@ -785,7 +790,7 @@ export const MainReader: React.FC<MainReaderProps> = ({
           /* 2. True Paginated Mode (Zero Vertical Scroll, Pure Screen-Sized Page Turn) */
           <div
             key={`page-${book.currentChapterIndex}-${currentPage}`}
-            className={pageTurnDir === 'next' ? 'page-anim-next' : pageTurnDir === 'prev' ? 'page-anim-prev' : 'animate-chapter-fade'}
+            className={pageMotionClass}
             style={{
               maxWidth: isDoubleCol ? '1240px' : '860px',
               width: '100%',
@@ -1223,157 +1228,8 @@ export const MainReader: React.FC<MainReaderProps> = ({
         }}
       />
 
-      {/* Batch Offline Cache Modal */}
-      {showBatchCacheModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 999999,
-            background: 'rgba(0, 0, 0, 0.45)',
-            backdropFilter: 'blur(16px)',
-            WebkitBackdropFilter: 'blur(16px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '20px'
-          }}
-          onClick={() => setShowBatchCacheModal(false)}
-        >
-          <div
-            className="frosted-panel animate-ios-spring"
-            style={{
-              width: '420px',
-              maxWidth: '92vw',
-              borderRadius: '20px',
-              padding: '18px 20px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '14px',
-              boxShadow: '0 25px 60px rgba(0,0,0,0.55)'
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <div style={{ padding: '6px', background: 'var(--accent-color)', borderRadius: '10px', color: '#fff', display: 'flex' }}>
-                <DownloadCloud size={16} />
-              </div>
-              <div>
-                <div style={{ fontWeight: 700, fontSize: '15px', color: 'var(--text-primary)' }}>全书离线一键批量缓存</div>
-                <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>下载正文到本地，无网断网环境下随时畅读</div>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <button
-                onClick={async () => {
-                  setShowBatchCacheModal(false);
-                  if (!book.isOnlineSource) {
-                    setToastMessage('本地书籍无需缓存');
-                    return;
-                  }
-                  const startIdx = book.currentChapterIndex;
-                  const targets = book.chapters.slice(startIdx, startIdx + 50).filter((c) => !c.content && c.url);
-                  if (targets.length === 0) {
-                    setToastMessage('后 50 章已全部缓存！');
-                    return;
-                  }
-                  const source = sources.find((s) => s.id === book.sourceId) || { id: book.sourceId, name: book.sourceName, url: book.sourceUrl || '', enabled: true };
-                  const engine = new BookSourceEngine(sources);
-                  setToastMessage(`正在缓存后 50 章 (${targets.length} 篇待下)...`);
-                  let done = 0;
-                  for (const ch of targets) {
-                    if (ch.url) {
-                      try {
-                        ch.content = await engine.fetchChapterContent(ch.url, source);
-                        done++;
-                        setToastMessage(`正在缓存: ${done}/${targets.length} (${Math.round((done / targets.length) * 100)}%)`);
-                      } catch {}
-                    }
-                  }
-                  setToastMessage(`🎉 成功缓存 ${done} 个章节！`);
-                }}
-                className="frosted-btn frosted-btn-primary"
-                style={{ padding: '8px 12px', borderRadius: '12px', fontSize: '12.5px', justifyContent: 'flex-start' }}
-              >
-                <DownloadCloud size={14} />
-                <span>缓存后 50 章 (推荐)</span>
-              </button>
-
-              <button
-                onClick={async () => {
-                  setShowBatchCacheModal(false);
-                  if (!book.isOnlineSource) {
-                    setToastMessage('本地书籍无需缓存');
-                    return;
-                  }
-                  const startIdx = book.currentChapterIndex;
-                  const targets = book.chapters.slice(startIdx, startIdx + 200).filter((c) => !c.content && c.url);
-                  if (targets.length === 0) {
-                    setToastMessage('所选章节已全部缓存！');
-                    return;
-                  }
-                  const source = sources.find((s) => s.id === book.sourceId) || { id: book.sourceId, name: book.sourceName, url: book.sourceUrl || '', enabled: true };
-                  const engine = new BookSourceEngine(sources);
-                  setToastMessage(`正在缓存后 200 章 (${targets.length} 篇待下)...`);
-                  let done = 0;
-                  for (const ch of targets) {
-                    if (ch.url) {
-                      try {
-                        ch.content = await engine.fetchChapterContent(ch.url, source);
-                        done++;
-                        setToastMessage(`正在缓存: ${done}/${targets.length} (${Math.round((done / targets.length) * 100)}%)`);
-                      } catch {}
-                    }
-                  }
-                  setToastMessage(`🎉 成功缓存 ${done} 个章节！`);
-                }}
-                className="frosted-btn"
-                style={{ padding: '8px 12px', borderRadius: '12px', fontSize: '12.5px', justifyContent: 'flex-start' }}
-              >
-                <DownloadCloud size={14} />
-                <span>缓存后 200 章</span>
-              </button>
-
-              <button
-                onClick={async () => {
-                  setShowBatchCacheModal(false);
-                  if (!book.isOnlineSource) {
-                    setToastMessage('本地书籍无需缓存');
-                    return;
-                  }
-                  const targets = book.chapters.filter((c) => !c.content && c.url);
-                  if (targets.length === 0) {
-                    setToastMessage('全本章节已全部完成离线缓存！');
-                    return;
-                  }
-                  const source = sources.find((s) => s.id === book.sourceId) || { id: book.sourceId, name: book.sourceName, url: book.sourceUrl || '', enabled: true };
-                  const engine = new BookSourceEngine(sources);
-                  setToastMessage(`开始缓存全本 (${targets.length} 章节)...`);
-                  let done = 0;
-                  for (const ch of targets) {
-                    if (ch.url) {
-                      try {
-                        ch.content = await engine.fetchChapterContent(ch.url, source);
-                        done++;
-                        if (done % 5 === 0 || done === targets.length) {
-                          setToastMessage(`全本缓存中: ${done}/${targets.length} (${Math.round((done / targets.length) * 100)}%)`);
-                        }
-                      } catch {}
-                    }
-                  }
-                  setToastMessage(`🎉 全本离线缓存完成！共下载 ${done} 个章节。`);
-                }}
-                className="frosted-btn"
-                style={{ padding: '8px 12px', borderRadius: '12px', fontSize: '12.5px', justifyContent: 'flex-start' }}
-              >
-                <DownloadCloud size={14} />
-                <span>缓存全本全部章节 ({book.chapters.length} 章)</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {showBatchCacheModal && <OfflineBookModal key={JSON.stringify([book.id, book.sourceId])}
+        book={book} sources={sources} onClose={() => setShowBatchCacheModal(false)} />}
     </div>
   );
 };

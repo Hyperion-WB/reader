@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Book, BookSource, SearchResultItem } from '../../types/reader';
-import { BookSourceEngine } from '../../services/bookSourceEngine';
-import { enabledSearchSources, searchCompletionMessage } from '../../services/searchPolicy';
-import { Search, Loader2, BookPlus } from 'lucide-react';
+import { BookSourceEngine, type SourceCheckKind } from '../../services/bookSourceEngine';
+import { enabledSearchSources } from '../../services/searchPolicy';
+import { isPublicDomainSource, searchPublicDomainCatalog } from '../../services/publicDomainCatalog';
+import { Search, Loader2, BookPlus, Library } from 'lucide-react';
 
 interface OnlineSearchViewProps {
   sources: BookSource[];
@@ -18,10 +19,26 @@ export const OnlineSearchView: React.FC<OnlineSearchViewProps> = ({
   const [results, setResults] = useState<SearchResultItem[]>([]);
   const [loadingBookUrl, setLoadingBookUrl] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>('');
+  const [bookError, setBookError] = useState<string>('');
 
   const engine = useMemo(() => new BookSourceEngine(sources), [sources]);
   const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), []);
+  const pendingBook = useRef<symbol | null>(null);
+  const presets = useMemo(() => enabledSearchSources(sources).filter(isPublicDomainSource)
+    .flatMap(source => searchPublicDomainCatalog('经典', source)), [sources]);
+  useEffect(() => () => {
+    pending.current?.abort();
+    pendingBook.current = null;
+  }, []);
+  function browsePresets() {
+    pending.current?.abort();
+    pending.current = null;
+    setIsSearching(false);
+    setKeyword('');
+    setBookError('');
+    setResults(presets);
+    setStatusMessage(`内置书目 · ${presets.length} 部公版小说`);
+  }
   function cancelSearch() {
     pending.current?.abort();
     pending.current = null;
@@ -37,18 +54,25 @@ export const OnlineSearchView: React.FC<OnlineSearchViewProps> = ({
     const own = new AbortController();
     pending.current = own;
     setIsSearching(true);
+    setBookError('');
     setResults([]);
     const active = enabledSearchSources(sources).length;
     setStatusMessage(active ? `正在检索 ${active} 个已启用的书源…` : '没有启用可搜索的书源');
-    let answered = 0;
+    const checks: SourceCheckKind[] = [];
 
     try {
       const searchResults = await engine.searchAcrossSources(keyword, streaming => {
         if (pending.current === own) setResults(streaming);
-      }, (_total, completed) => { answered = completed; }, own.signal);
+      }, undefined, own.signal, (_source, check) => { checks.push(check.kind); });
       if (pending.current !== own) return;
       setResults(searchResults);
-      setStatusMessage(searchCompletionMessage(active, answered, searchResults.length));
+      const count = (kind: SourceCheckKind) => checks.filter(check => check === kind).length;
+      const labels = {network: '请求失败', 'search-rule': '搜索规则异常', uncertain: '结果无法确认', cooldown: '暂缓重试（30 秒）', unsupported: '仅桌面端可用'} as const;
+      const partial = (Object.keys(labels) as Array<keyof typeof labels>).filter(kind => count(kind)).map(kind => count(kind) + ' 个' + labels[kind]).join('；');
+      const summary = searchResults.length ? '共找到 ' + searchResults.length + ' 条结果'
+        : count('empty') ? count('empty') + ' 个书源确认未搜到匹配书籍'
+        : '未能确认是否有匹配书籍';
+      setStatusMessage(partial ? summary + '；' + partial : summary);
     } catch (err) {
       if (pending.current === own) setStatusMessage(err instanceof Error ? err.message : '搜索失败，请重试');
     } finally {
@@ -60,6 +84,10 @@ export const OnlineSearchView: React.FC<OnlineSearchViewProps> = ({
   };
 
   const handleSelectResult = async (item: SearchResultItem) => {
+    if (pendingBook.current) return;
+    const own = Symbol();
+    pendingBook.current = own;
+    setBookError('');
     setLoadingBookUrl(item.detailUrl);
     try {
       const source = sources.find((s) => s.id === item.sourceId) || {
@@ -70,9 +98,9 @@ export const OnlineSearchView: React.FC<OnlineSearchViewProps> = ({
       };
 
       const chapters = await engine.fetchToc(item.detailUrl, source);
-
+      if (pendingBook.current !== own) return;
       if (chapters.length === 0) {
-        alert('解析目录失败，该书源可能已失效或需要验证，请尝试其他书源结果');
+        setBookError(`《${item.title}》打开了书页，但目录规则没有提取出章节。可重试或选择其他书源。`);
         return;
       }
 
@@ -94,10 +122,15 @@ export const OnlineSearchView: React.FC<OnlineSearchViewProps> = ({
       };
 
       onAddBookToShelf(newBook);
-    } catch (err: any) {
-      alert(`获取作品目录失败： ${err.message || err}`);
+    } catch (err: unknown) {
+      if (pendingBook.current === own) {
+        setBookError(`《${item.title}》暂时打不开：${err instanceof Error ? err.message : '加载目录失败'}。可点“加入书架并阅读”重试。`);
+      }
     } finally {
-      setLoadingBookUrl(null);
+      if (pendingBook.current === own) {
+        pendingBook.current = null;
+        setLoadingBookUrl(null);
+      }
     }
   };
 
@@ -105,7 +138,7 @@ export const OnlineSearchView: React.FC<OnlineSearchViewProps> = ({
     <div className="tauri-no-drag" style={{ display: 'flex', flexDirection: 'column', flex: '1 1 0px', minHeight: 0, overflow: 'hidden', gap: '10px' }}>
       {/* Search Input Bar */}
       <form onSubmit={handleSearch} style={{ display: 'flex', gap: '8px', padding: '2px 2px 4px 2px', flexShrink: 0 }}>
-        <div style={{ position: 'relative', flex: 1 }}>
+        <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
           <Search
             size={14}
             style={{
@@ -118,6 +151,7 @@ export const OnlineSearchView: React.FC<OnlineSearchViewProps> = ({
           />
           <input
             type="text"
+            aria-label="搜书名或作者"
             placeholder="搜书名或作者，例如：红楼梦、西游记"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
@@ -134,6 +168,14 @@ export const OnlineSearchView: React.FC<OnlineSearchViewProps> = ({
           {isSearching ? '停止' : '搜索'}
         </button>
       </form>
+
+      {presets.length > 0 && (
+        <button type="button" className="frosted-btn" onClick={browsePresets}
+          style={{ alignSelf: 'flex-start', flexShrink: 0, gap: '6px' }}>
+          <Library size={14} aria-hidden="true" /> 浏览内置书目
+        </button>
+      )}
+      {bookError && <p role="alert" style={{ margin: 0, fontSize: '12px', color: 'var(--text-secondary)' }}>{bookError}</p>}
 
       {/* Status Bar */}
       {statusMessage && (
@@ -263,7 +305,7 @@ export const OnlineSearchView: React.FC<OnlineSearchViewProps> = ({
 
                 <div style={{ marginTop: '8px' }}>
                   <button
-                    disabled={isLoadingThis}
+                    disabled={loadingBookUrl !== null}
                     onClick={() => handleSelectResult(item)}
                     className="frosted-btn frosted-btn-primary"
                     style={{ padding: '5px 12px', fontSize: '12px', borderRadius: '10px' }}

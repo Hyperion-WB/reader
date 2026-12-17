@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { BookSource } from '../../types/reader';
-import { BookSourceEngine } from '../../services/bookSourceEngine';
+import { BookSourceEngine, type SourceCheck } from '../../services/bookSourceEngine';
+import { universalFetch } from '../../services/tauriBridge';
 import { DEFAULT_BOOK_SOURCES } from '../../services/defaultSources';
 import {
   Plus,
@@ -16,8 +17,7 @@ import {
   Activity,
   Loader2
 } from 'lucide-react';
-import { isWikisourceSource, wikiApiUrl } from '../../services/publicDomainCatalog';
-import { universalFetch } from '../../services/tauriBridge';
+import { isGutenbergSource } from '../../services/publicDomainCatalog';
 import { IOSSwitch } from '../IOSSwitch';
 
 interface SourceManagerViewProps {
@@ -34,7 +34,9 @@ export const SourceManagerView: React.FC<SourceManagerViewProps> = ({
   const [customGroupName, setCustomGroupName] = useState('');
   const [isImporting, setIsImporting] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [sourcePings, setSourcePings] = useState<Record<string, number | 'timeout'>>({});
+  const [sourcePings, setSourcePings] = useState<Record<string, SourceCheck>>({});
+  const [probeKeyword, setProbeKeyword] = useState('红楼梦');
+  const [probeCount, setProbeCount] = useState('');
   const [isPinging, setIsPinging] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
     '公版书源': true
@@ -196,51 +198,37 @@ export const SourceManagerView: React.FC<SourceManagerViewProps> = ({
     alert(`🎉 成功自动清理合并了 ${dupCount} 个重复书源！当前剩余 ${deduplicated.length} 个书源。`);
   };
 
-  // 2. One-Click Clean Timed-Out Sources
-  const handleCleanTimeoutSources = () => {
-    const timeoutIds = Object.keys(sourcePings).filter((id) => sourcePings[id] === 'timeout');
-    if (timeoutIds.length === 0) {
-      alert('提示：请先点击【测速】按钮进行连通性检测，再一键清理超时失效书源。');
-      return;
-    }
-
-    if (!window.confirm(`确定要批量清理 ${timeoutIds.length} 个测速超时的失效书源吗？`)) {
-      return;
-    }
-
-    const filtered = sources.filter((s) => !timeoutIds.includes(s.id));
-    onUpdateSources(filtered);
+  const handlePingSources = async () => {
+    if (isPinging) return;
+    const targets = sources.filter(source => source.enabled);
+    if (!targets.length) { setProbeCount('没有启用的书源'); return; }
+    setIsPinging(true);
     setSourcePings({});
-    alert(`🎉 已成功清理 ${timeoutIds.length} 个失效超时书源！`);
+    setProbeCount('0 / ' + targets.length);
+    const engine = new BookSourceEngine(targets);
+    let next = 0;
+    let done = 0;
+    const deadline = Date.now() + 25000;
+    try {
+      await Promise.all(Array.from({ length: Math.min(4, targets.length) }, async () => {
+        while (next < targets.length && Date.now() < deadline) {
+          const source = targets[next++];
+          const keyword = isGutenbergSource(source) ? 'Alice' : (probeKeyword.trim() || '红楼梦');
+          let result: SourceCheck;
+          try { result = await engine.checkSource(source, keyword); }
+          catch { result = {kind: 'uncertain', ms: 0, detail: '未完成自检'}; }
+          setSourcePings(prev => ({...prev, [source.id]: result}));
+          done++;
+          setProbeCount(done + ' / ' + targets.length);
+        }
+      }));
+      if (done < targets.length) setProbeCount(done + ' / ' + targets.length + '；可仅启用待检测书源再试');
+    } finally { setIsPinging(false); }
   };
 
-  const handlePingSources = async () => {
-    setIsPinging(true);
-    const enabledSources = sources.filter((s) => s.enabled);
-    const results: Record<string, number | 'timeout'> = {};
-
-    await Promise.allSettled(
-      enabledSources.map(async (s) => {
-        const start = Date.now();
-        try {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 8000);
-          try {
-            const url = isWikisourceSource(s) ? wikiApiUrl('紅樓夢') : s.url;
-            const response = await universalFetch(url, { signal: controller.signal });
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            results[s.id] = Date.now() - start;
-          } finally {
-            clearTimeout(timeout);
-          }
-        } catch {
-          results[s.id] = 'timeout';
-        }
-      })
-    );
-
-    setSourcePings(results);
-    setIsPinging(false);
+  const healthLabels: Record<SourceCheck['kind'], string> = {
+    ok: '目录可读', empty: '未搜到', network: '请求失败／超时', 'search-rule': '搜索规则异常',
+    'toc-rule': '目录规则异常', uncertain: '结果无法确认', cooldown: '暂缓重试', unsupported: '仅桌面端'
   };
 
   const totalEnabled = sources.filter((s) => s.enabled).length;
@@ -317,10 +305,10 @@ export const SourceManagerView: React.FC<SourceManagerViewProps> = ({
               disabled={isPinging}
               className="frosted-btn"
               style={{ padding: '3px 8px', fontSize: '11px', borderRadius: '6px', color: 'var(--accent-color)', whiteSpace: 'nowrap' }}
-              title="一键测试已启用书源连通性与网络延迟"
+              title="用测试书名检查搜索结果和首个作品的章节目录"
             >
               {isPinging ? <Loader2 size={11} className="animate-spin" /> : <Activity size={11} />}
-              <span>{isPinging ? '测速中' : '测速'}</span>
+              <span>{isPinging ? '自检中' : '书源自检'}</span>
             </button>
             <button
               onClick={handleDeduplicateSources}
@@ -330,15 +318,15 @@ export const SourceManagerView: React.FC<SourceManagerViewProps> = ({
             >
               去重
             </button>
-            <button
-              onClick={handleCleanTimeoutSources}
-              className="frosted-btn"
-              style={{ padding: '3px 8px', fontSize: '11px', borderRadius: '6px', color: '#f59e0b', whiteSpace: 'nowrap' }}
-              title="一键清理测速超时失效的书源"
-            >
-              清理失效
-            </button>
+
           </div>
+        </div>
+
+        <div style={{display:'flex', flexWrap:'wrap', alignItems:'center', gap:6, fontSize:11, color:'var(--text-secondary)'}}>
+          <label htmlFor="source-health-keyword">自检关键词</label>
+          <input id="source-health-keyword" className="frosted-input" style={{maxWidth:125, padding:'3px 6px'}} value={probeKeyword}
+            maxLength={80} disabled={isPinging} onChange={event => setProbeKeyword(event.target.value)} />
+          <span role="status">{probeCount || '用已知存在的书名测试；不会修改书源。'}</span>
         </div>
 
         {/* Row 2: Bulk Select & Library Management */}
@@ -507,33 +495,13 @@ export const SourceManagerView: React.FC<SourceManagerViewProps> = ({
                             <span style={{ fontWeight: 500, color: source.enabled ? 'var(--text-primary)' : 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {source.name}
                             </span>
-                            {sourcePings[source.id] !== undefined && (
-                              <span
-                                style={{
-                                  fontSize: '9.5px',
-                                  padding: '1px 5px',
-                                  borderRadius: '9999px',
-                                  fontWeight: 600,
-                                  background:
-                                    sourcePings[source.id] === 'timeout'
-                                      ? 'rgba(239, 68, 68, 0.2)'
-                                      : (sourcePings[source.id] as number) < 300
-                                      ? 'rgba(16, 185, 129, 0.2)'
-                                      : 'rgba(234, 179, 8, 0.2)',
-                                  color:
-                                    sourcePings[source.id] === 'timeout'
-                                      ? '#ef4444'
-                                      : (sourcePings[source.id] as number) < 300
-                                      ? '#10b981'
-                                      : '#eab308'
-                                }}
-                              >
-                                {sourcePings[source.id] === 'timeout' ? '超时' : `${sourcePings[source.id]}ms`}
-                              </span>
-                            )}
+                            {sourcePings[source.id] && <span title={sourcePings[source.id].detail || undefined}
+                              style={{fontSize:10,flexShrink:0,color:'var(--text-secondary)'}}>
+                              {healthLabels[sourcePings[source.id].kind]}
+                            </span>}
                           </div>
                           <span style={{ fontSize: '10px', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {source.url}
+                            {sourcePings[source.id]?.detail ?? source.url}
                           </span>
                         </div>
 

@@ -14,8 +14,26 @@ test('default search includes official public-domain titles and aliases, with no
   assert.equal(searchPublicDomainCatalog('《紅樓夢》', source)[0].title, '红楼梦');
   assert.equal(searchPublicDomainCatalog('吴承恩', source)[0].title, '西游记');
   assert.equal(searchPublicDomainCatalog('水滸傳', source)[0].title, '水浒传');
-  assert.equal(searchPublicDomainCatalog('古典名著', source).length, 5);
+  assert.equal(searchPublicDomainCatalog('古典名著', source).length, 9);
+  assert.equal(searchPublicDomainCatalog('鏡花緣', source)[0].title, '镜花缘');
+  assert.equal(searchPublicDomainCatalog('吳趼人', source)[0].title, '二十年目睹之怪现状');
+  assert.equal(searchPublicDomainCatalog('刘鹗', source)[0].title, '老残游记');
   assert.deepEqual(searchPublicDomainCatalog('不存在的未知书', source), []);
+});
+
+test('Chinese chapter numerals are ordered and capped to the verified main work', () => {
+  const anchor = (href, textContent) => ({ getAttribute: () => href, textContent });
+  const toc = { querySelectorAll: () => [
+    anchor('./兒女英雄傳/第四十一回', '越界'),
+    anchor('./兒女英雄傳/第四十回', '尾回'),
+    anchor('./兒女英雄傳/第一回', '首回'),
+    anchor('./兒女英雄傳/第十回', '第十回'),
+    anchor('./兒女英雄傳/緣起首回', '前言'),
+    anchor('./兒女英雄傳/第二十一回', '第二十一回'),
+  ] };
+  assert.deepEqual(parseWikiToc(toc, '兒女英雄傳').map(item => item.id), [
+    'wiki-ch-1', 'wiki-ch-10', 'wiki-ch-21', 'wiki-ch-40'
+  ]);
 });
 
 test('TOC keeps ordered unique chapter links within the actual work and ignores navigation', () => {

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlignLeft, ArrowDownUp, BookOpen, LayoutGrid, List, Palette, Search, Trash2, Upload, X } from 'lucide-react';
+import { AlignLeft, ArrowDownUp, BookOpen, DownloadCloud, LayoutGrid, List, Palette, Search, Trash2, Upload, X } from 'lucide-react';
 import { Book } from '../../types/reader';
 import { CoverCustomizerModal } from '../CoverCustomizerModal';
 
@@ -10,6 +10,7 @@ interface BookshelfViewProps {
   onDeleteBook: (id: string) => void;
   onImportLocal: () => void;
   onOpenSearch: () => void;
+  onOpenOffline?: (id: string) => void;
   onUpdateBookCover?: (bookId: string, cover: string) => void;
 }
 
@@ -30,7 +31,7 @@ function savePreference(key: string, value: string) {
 }
 
 export const BookshelfView: React.FC<BookshelfViewProps> = ({
-  books, activeBookId, onSelectBook, onDeleteBook, onImportLocal, onOpenSearch, onUpdateBookCover
+  books, activeBookId, onSelectBook, onDeleteBook, onImportLocal, onOpenSearch, onOpenOffline, onUpdateBookCover
 }) => {
   const [viewMode, setViewMode] = useState<BookshelfViewMode>(() => {
     const value = preference('layout');
@@ -107,6 +108,8 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                     </span>
                   </button>
                   <div className="reader-shelf-book-actions">
+                    {book.isOnlineSource && onOpenOffline && <button className="frosted-btn" title="离线阅读"
+                      aria-label={'管理《' + book.title + '》的离线缓存'} onClick={() => onOpenOffline(book.id)}><DownloadCloud size={14} /></button>}
                     {onUpdateBookCover && <button className="frosted-btn" title="更换封面" aria-label={`更换《${book.title}》封面`}
                       onClick={() => setEditingCoverBook(book)}><Palette size={14} /></button>}
                     <button className="frosted-btn" title="移出书架" aria-label={`移出《${book.title}》`}

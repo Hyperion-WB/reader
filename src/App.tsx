@@ -9,10 +9,14 @@ import {
 } from './types/reader';
 import { StorageService } from './services/storageService';
 import { clampReadingProgress, isChapterIndex } from './services/readingPosition';
+import { addHistory, currentPlace, HISTORY_KEY, readHistory, resolvePlace, samePlace, type ReadingPlace } from './services/readingHistory';
 import { FloatingTabBar } from './components/FloatingTabBar';
+import { useWindowPlacement } from './services/windowPlacementMemory';
+import { OfflineBookModal } from './components/OfflineBookModal';
 import { MainReader } from './components/MainReader';
 import { ChameleonShell } from './components/ChameleonModes/ChameleonShell';
 import { BookSourceEngine } from './services/bookSourceEngine';
+import { clearOfflineBook, readOfflineChapter } from './services/offlineChapters';
 import { GlassDrawer, type DrawerTab } from './components/GlassDrawer';
 import {
   isTauri,
@@ -62,14 +66,29 @@ export default function App() {
 
   // UI Transient States
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [offlineBookId, setOfflineBookId] = useState<string | null>(null);
+  const offlineBook = books.find(book => book.id === offlineBookId);
   const [drawerRequest, setDrawerRequest] = useState<{ tab: DrawerTab }>();
-  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; error?: boolean; undo?: ReadingPlace } | null>(null);
+  const [readingHistory, setReadingHistory] = useState<ReadingPlace[]>(() => {
+    try { return readHistory(localStorage.getItem(HISTORY_KEY)); } catch { return []; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(readingHistory)); } catch { /* history remains usable this session */ }
+  }, [readingHistory]);
   useEffect(() => {
     if (!notice || notice.error) return;
-    const timeout = setTimeout(() => setNotice(null), 3500);
+    const timeout = setTimeout(() => setNotice(null), notice.undo ? 6500 : 3500);
     return () => clearTimeout(timeout);
   }, [notice]);
   const [chameleonMode, setChameleonMode] = useState<ChameleonModeType>('none');
+  const saveWindowPlacement = useWindowPlacement(chameleonMode);
+  useEffect(() => {
+    if (chameleonMode !== 'none') {
+      try { localStorage.setItem('moyu.reader.last-layout', chameleonMode); } catch { /* optional preference */ }
+    }
+  }, [chameleonMode]);
+
   const [isMouseFaded, setIsMouseFaded] = useState(false);
   const [isBossHidden, setIsBossHidden] = useState(false);
   useEffect(() => {
@@ -241,29 +260,23 @@ export default function App() {
   }, [stealthConfig, handleBossKeyTrigger, chameleonMode, activeBookId, activeBook?.currentChapterIndex, activeBook?.chapters.length]);
 
   // Window Close Behavior (Tray vs Exit)
-  const handleRequestClose = () => {
+  const handleRequestClose = async () => {
     flushBooks();
     const action = localStorage.getItem('liquid_reader_close_action') || 'ask';
-    if (action === 'tray') {
-      windowControls.hide();
-    } else if (action === 'exit') {
-      windowControls.close();
-    } else {
-      setShowCloseConfirmModal(true);
-    }
+    if (action === 'ask') { setShowCloseConfirmModal(true); return; }
+    await saveWindowPlacement();
+    if (action === 'tray') void windowControls.hide();
+    else if (action === 'exit') void windowControls.close();
+    else setShowCloseConfirmModal(true);
   };
 
-  const handleConfirmClose = (action: 'tray' | 'exit', remember: boolean) => {
+  const handleConfirmClose = async (action: 'tray' | 'exit', remember: boolean) => {
     flushBooks();
-    if (remember) {
-      localStorage.setItem('liquid_reader_close_action', action);
-    }
+    if (remember) localStorage.setItem('liquid_reader_close_action', action);
     setShowCloseConfirmModal(false);
-    if (action === 'tray') {
-      windowControls.hide();
-    } else {
-      windowControls.close();
-    }
+    await saveWindowPlacement();
+    if (action === 'tray') void windowControls.hide();
+    else void windowControls.close();
   };
 
   // Tab & Book Actions
@@ -321,6 +334,8 @@ export default function App() {
     latestBooks.current = next;
     setBooks(next);
     setBookmarks(previous => previous.filter(bookmark => bookmark.bookId !== id));
+    setReadingHistory(previous => previous.filter(place => place.bookId !== id));
+    void clearOfflineBook(id).catch(() => setNotice({error:true,text:'已移除书籍，但离线缓存清理失败。'}));
     setNotice({ text: '已从书架移除。' });
     setOpenTabIds((prev) => prev.filter((tabId) => tabId !== id));
     if (activeBookId === id) {
@@ -342,28 +357,40 @@ export default function App() {
     if (activeBookId) updateBookPosition(activeBookId, chapterIndex, progressPercent);
   };
 
-  const handleNextChapter = () => {
-    if (!activeBook) return;
-    const nextIdx = activeBook.currentChapterIndex + 1;
-    if (nextIdx < activeBook.chapters.length) {
-      handleUpdateBookProgress(nextIdx, 0);
-    }
+  const handleUpdateLayoutProgress = (percent: number) => {
+    if (activeBookId && activeBook) updateBookPosition(activeBookId, activeBook.currentChapterIndex, percent);
   };
 
-  const handlePrevChapter = () => {
-    if (!activeBook) return;
-    const prevIdx = activeBook.currentChapterIndex - 1;
-    if (prevIdx >= 0) {
-      handleUpdateBookProgress(prevIdx, 0);
-    }
+  const rememberCurrentPlace = () => {
+    const place = currentPlace(activeBook);
+    if (!place) return;
+    setReadingHistory(previous => addHistory(previous, place));
+    setNotice({ text: '已记下跳转前的位置。', undo: place });
   };
 
-  const handleJumpChapter = (index: number) => {
-    if (!activeBook) return;
-    if (index >= 0 && index < activeBook.chapters.length) {
-      if (index === activeBook.currentChapterIndex) setSeekRevision((value) => value + 1);
-      handleUpdateBookProgress(index, 0);
-    }
+  const jumpToChapter = (index: number) => {
+    if (!activeBook || !isChapterIndex(index, activeBook.chapters.length)) return;
+    if (index === activeBook.currentChapterIndex && activeBook.currentProgressPercent === 0) return;
+    rememberCurrentPlace();
+    if (index === activeBook.currentChapterIndex) setSeekRevision(value => value + 1);
+    handleUpdateBookProgress(index, 0);
+  };
+
+  const handleNextChapter = () => { if (activeBook) jumpToChapter(activeBook.currentChapterIndex + 1); };
+  const handlePrevChapter = () => { if (activeBook) jumpToChapter(activeBook.currentChapterIndex - 1); };
+  const handleJumpChapter = jumpToChapter;
+
+  const handleRestorePlace = (place: ReadingPlace) => {
+    const target = resolvePlace(latestBooks.current, place);
+    if (!target) { setNotice({ error: true, text: '这个章节已不在书架里，无法返回。' }); return; }
+    // Preserve the departure position for forward/back navigation without creating toast loops.
+    const departure = currentPlace(activeBook);
+    if (departure && !samePlace(departure, place)) setReadingHistory(previous => addHistory(previous, departure));
+    updateBookPosition(target.book.id, target.index, place.percent);
+    handleSelectBook(target.book.id);
+    setSeekRevision(value => value + 1);
+    setIsDrawerOpen(false);
+    setNotice({ text: '已返回阅读位置。' });
   };
 
   // Send native and browser files through the same format validation and parser.
@@ -431,7 +458,10 @@ export default function App() {
     const source = sources.find(item => item.id === activeBook.sourceId) ?? {
       id: activeBook.sourceId, name: activeBook.sourceName, url: activeBook.sourceUrl ?? '', enabled: true
     };
-    new BookSourceEngine(sources).fetchChapterContent(currentChapter.url, source).then(text => {
+    readOfflineChapter(activeBook, currentChapter).catch(() => null).then(cached => {
+      if (cancelled) return '';
+      return cached ?? new BookSourceEngine(sources).fetchChapterContent(currentChapter.url!, source);
+    }).then(text => {
       if (!cancelled) setAlternateText({ key: alternateKey, text });
     }).catch(error => {
       if (!cancelled) setAlternateText({ key: alternateKey, error: error instanceof Error ? error.message : '连接书源失败' });
@@ -458,13 +488,15 @@ export default function App() {
     const result = alternateText?.key === alternateKey ? alternateText : undefined;
     const chapter = currentChapter && { ...currentChapter, isComic: currentChapter.isComic || activeBook?.isComic,
       content: currentChapter.content || result?.text };
-    return <ChameleonShell kind={chameleonMode} currentChapter={chapter}
+    return <div key={chameleonMode} className="reader-layout-swap"><WindowResizeHandles /><ChameleonShell kind={chameleonMode} currentChapter={chapter}
+      initialProgressPercent={activeBook?.currentProgressPercent ?? 0}
+      onPageProgress={handleUpdateLayoutProgress}
       onExit={() => setChameleonMode('none')}
       onNextChapter={handleNextChapter} onPrevChapter={handlePrevChapter}
       canGoPrev={Boolean(activeBook && activeBook.currentChapterIndex > 0)}
       canGoNext={Boolean(activeBook && activeBook.currentChapterIndex + 1 < activeBook.chapters.length)}
       isLoading={alternateRemote && !result} error={result?.error}
-      onRetry={() => retryAlternate(value => value + 1)} />;
+      onRetry={() => retryAlternate(value => value + 1)} /></div>;
   }
 
   // Calculate Active Theme & Glass Classes
@@ -506,7 +538,7 @@ export default function App() {
         style={{ display: 'none' }}
       />
 
-      <div style={{ display: 'contents' }} inert={isDrawerOpen || showOnboarding || showCloseConfirmModal || showShortcutsModal}>
+      <div style={{ display: 'contents' }} inert={isDrawerOpen || Boolean(offlineBook) || showOnboarding || showCloseConfirmModal || showShortcutsModal}>
       <FloatingTabBar
         books={books}
         openTabIds={openTabIds}
@@ -546,6 +578,7 @@ export default function App() {
             onPrevChapter={handlePrevChapter}
             onNextChapter={handleNextChapter}
             onJumpChapter={handleJumpChapter}
+            onBeforeComicJump={rememberCurrentPlace}
             themeConfig={themeConfig}
             onUpdateTheme={setThemeConfig}
             onAddBookmark={(bm) => setBookmarks((prev) => [bm, ...prev])}
@@ -571,6 +604,9 @@ export default function App() {
         activeBook={activeBook}
         activeBookId={activeBookId}
         bookmarks={bookmarks}
+        readingHistory={readingHistory}
+        onRestorePlace={handleRestorePlace}
+        onRemovePlace={place => setReadingHistory(previous => previous.filter(entry => !samePlace(entry, place)))}
         sources={sources}
         themeConfig={themeConfig}
         stealthConfig={stealthConfig}
@@ -579,6 +615,7 @@ export default function App() {
           setIsDrawerOpen(false);
         }}
         onDeleteBook={handleDeleteBook}
+        onOpenOffline={id => { setIsDrawerOpen(false); setOfflineBookId(id); }}
         onImportLocal={() => { if (isTauri()) void handleImportLocalFile(); else document.getElementById('html5-file-input')?.click(); }}
         onSelectChapter={(chapterIndex: number) => {
           handleJumpChapter(chapterIndex);
@@ -587,6 +624,7 @@ export default function App() {
         onSelectBookmark={(bm: Bookmark) => {
           const target = books.find((book) => book.id === bm.bookId);
           if (!target || !isChapterIndex(bm.chapterIndex, target.chapters.length)) return;
+          rememberCurrentPlace();
           updateBookPosition(target.id, bm.chapterIndex, bm.progressPercent ?? 0);
           handleSelectBook(target.id);
           setSeekRevision((value) => value + 1);
@@ -613,9 +651,12 @@ export default function App() {
         todayReadingMinutes={Math.floor(todayReadingSeconds / 60)}
       />
 
+      {offlineBook && <OfflineBookModal key={offlineBook.id} book={offlineBook} sources={sources} onClose={() => setOfflineBookId(null)} />}
+
       {notice && <div className="reader-notice" data-error={notice.error || undefined}>
         {notice.error ? <CircleAlert size={18} /> : <CheckCircle2 size={18} />}
         <span role={notice.error ? 'alert' : 'status'}>{notice.text}</span>
+        {notice.undo && <button className="reader-undo-link" onClick={() => { if (notice.undo) handleRestorePlace(notice.undo); }}>返回</button>}
         <button aria-label="关闭提示" onClick={() => setNotice(null)}><X size={16} /></button>
       </div>}
 

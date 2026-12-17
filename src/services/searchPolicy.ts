@@ -12,7 +12,7 @@ export function enabledSearchSources(sources: readonly BookSource[]): BookSource
         endpoint = url.origin + url.pathname.replace(/\/+$/, '') + url.search;
       } catch { endpoint = source.url.trim(); }
     }
-    const key = endpoint || source.id;
+    const key = isPublicDomainSource(source) ? source.id : JSON.stringify([endpoint || source.id, source.rule?.searchUrl?.trim(), source.rule?.ruleSearch]);
     if (!picked.has(key)) picked.set(key, source);
   }
   return [...picked.values()];

@@ -77,6 +77,21 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
   const [showBookSwitcherMenu, setShowBookSwitcherMenu] = useState(false);
   const bookSwitcherRef = useRef<HTMLDivElement>(null);
 
+  const modeNames = {
+    excel: '表格', word: '文档', vscode: '代码编辑器', idea: '开发工作台', pdf: 'PDF',
+    email: '邮件', chat: '会话', ppt: '幻灯片', stickynote: '便签', ticker: '单行阅读'
+  } as const;
+  const lastLayout = (() => {
+    try {
+      const raw = localStorage.getItem('moyu.reader.last-layout') ?? '';
+      return Object.prototype.hasOwnProperty.call(modeNames, raw) ? raw as keyof typeof modeNames : null;
+    } catch { return null; }
+  })();
+  const openLayout = (mode: ChameleonModeType) => {
+    onChangeChameleonMode(mode);
+    setShowDisguiseMenu(false);
+  };
+
   const isNarrow = windowWidth < 600;
   const isUltraNarrow = windowWidth < 440;
 
@@ -182,7 +197,7 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
             background: 'var(--text-muted)',
             opacity: 0.65,
             boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-            transition: 'all 0.2s ease',
+            transition: 'opacity 145ms ease',
             pointerEvents: 'none'
           }}
         />
@@ -436,7 +451,7 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
                         borderRadius: '50%',
                         marginLeft: '2px',
                         opacity: isActive ? 0.8 : 0.4,
-                        transition: 'all 0.15s ease'
+                        transition: 'color 145ms ease, background-color 145ms ease, opacity 145ms ease'
                       }}
                       onMouseEnter={(e) => {
                         e.currentTarget.style.opacity = '1';
@@ -536,8 +551,13 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
                   }}
                 >
                   <div style={{ fontSize: '11px', color: 'var(--text-muted)', padding: '2px 8px', fontWeight: 600 }}>
-                    全场景摸鱼伪装矩阵 (10)
+                    阅读外观
                   </div>
+                  {lastLayout && <button className="frosted-btn" type="button"
+                    onClick={() => openLayout(lastLayout)}
+                    style={{justifyContent:'flex-start', borderRadius:8, padding:'7px 8px', fontSize:12}}>
+                    <BookOpen size={13} /> 上次外观 · {modeNames[lastLayout]}
+                  </button>}
                   <button
                     onClick={() => { onChangeChameleonMode(chameleonMode === 'excel' ? 'none' : 'excel'); setShowDisguiseMenu(false); }}
                     className="frosted-btn"
@@ -692,19 +712,19 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
                   justifyContent: 'center',
                   cursor: 'pointer',
                   color: 'var(--text-primary)',
-                  transition: 'all 0.18s cubic-bezier(0.2, 0.9, 0.1, 1)'
+                  transition: 'background-color 150ms ease, color 150ms ease'
                 }}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.background = '#f59e0b';
                   e.currentTarget.style.color = '#ffffff';
-                  e.currentTarget.style.boxShadow = '0 0 10px rgba(245, 158, 11, 0.6)';
-                  e.currentTarget.style.transform = 'scale(1.1)';
+
+
                 }}
                 onMouseLeave={(e) => {
                   e.currentTarget.style.background = 'rgba(255, 255, 255, 0.12)';
                   e.currentTarget.style.color = 'var(--text-primary)';
-                  e.currentTarget.style.boxShadow = 'none';
-                  e.currentTarget.style.transform = 'scale(1)';
+
+
                 }}
               >
                 <Minus size={10} strokeWidth={2.5} />
@@ -727,19 +747,19 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
                   justifyContent: 'center',
                   cursor: 'pointer',
                   color: 'var(--text-primary)',
-                  transition: 'all 0.18s cubic-bezier(0.2, 0.9, 0.1, 1)'
+                  transition: 'background-color 150ms ease, color 150ms ease'
                 }}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.background = '#10b981';
                   e.currentTarget.style.color = '#ffffff';
-                  e.currentTarget.style.boxShadow = '0 0 10px rgba(16, 185, 129, 0.6)';
-                  e.currentTarget.style.transform = 'scale(1.1)';
+
+
                 }}
                 onMouseLeave={(e) => {
                   e.currentTarget.style.background = 'rgba(255, 255, 255, 0.12)';
                   e.currentTarget.style.color = 'var(--text-primary)';
-                  e.currentTarget.style.boxShadow = 'none';
-                  e.currentTarget.style.transform = 'scale(1)';
+
+
                 }}
               >
                 <Square size={9} strokeWidth={2.5} />
@@ -762,19 +782,19 @@ export const FloatingTabBar: React.FC<FloatingTabBarProps> = ({
                   justifyContent: 'center',
                   cursor: 'pointer',
                   color: 'var(--text-primary)',
-                  transition: 'all 0.18s cubic-bezier(0.2, 0.9, 0.1, 1)'
+                  transition: 'background-color 150ms ease, color 150ms ease'
                 }}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.background = '#ef4444';
                   e.currentTarget.style.color = '#ffffff';
-                  e.currentTarget.style.boxShadow = '0 0 12px rgba(239, 68, 68, 0.7)';
-                  e.currentTarget.style.transform = 'scale(1.1)';
+
+
                 }}
                 onMouseLeave={(e) => {
                   e.currentTarget.style.background = 'rgba(255, 255, 255, 0.12)';
                   e.currentTarget.style.color = 'var(--text-primary)';
-                  e.currentTarget.style.boxShadow = 'none';
-                  e.currentTarget.style.transform = 'scale(1)';
+
+
                 }}
               >
                 <X size={11} strokeWidth={2.5} />

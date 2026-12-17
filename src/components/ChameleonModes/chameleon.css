@@ -158,3 +158,83 @@
   .cm-button, .cm-page-tile { border: 1px solid ButtonText; }
   .cm-root :focus-visible { outline-color: Highlight; }
 }
+
+/* Each local view borrows the layout vocabulary of its document type. */
+.cm-root { --cm-radius: 4px; }
+.cm-header { min-height: 39px; padding-inline: 10px; }
+.cm-footer { min-height: 32px; }
+.cm-tools, .cm-formula { display: flex; align-items: center; gap: 7px; padding: 4px 10px; min-height: 39px; flex: none; background: var(--cm-surface); border-bottom: 1px solid var(--cm-line); font-size: 12px; }
+.cm-tools .cm-button { min-width: 29px; min-height: 28px; }
+.cm-ribbon-sections, .cm-breadcrumb, .cm-pdf-chrome { min-width: 0; display: flex; align-items: center; gap: 9px; white-space: nowrap; overflow: hidden; }
+.cm-ribbon-sections > span { min-height: 29px; padding: 4px 9px; }
+.cm-ribbon-sections > :first-child { font-weight: 650; border-bottom: 2px solid var(--cm-accent); }
+.cm-breadcrumb { color: var(--cm-muted); }
+.cm-formula { min-height: 32px; background: var(--cm-paper); }
+.cm-formula b { min-width: 45px; font-weight: 600; }
+.cm-formula i { border-inline: 1px solid var(--cm-line); padding: 0 7px; color: var(--cm-muted); }
+.cm-formula span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-table { border-collapse: separate; }
+.cm-table :is(thead,tbody) tr > :first-child { width: 44px; }
+.cm-table :is(th,td) { border-inline-end: 1px solid var(--cm-line); }
+.cm-excel .cm-table thead th { color: var(--cm-text); background: #edf2ee; text-align: center; }
+.cm-excel .cm-table td { padding: 0; background: var(--cm-paper); }
+.cm-excel .cm-table td[data-selected=true] { outline: 2px solid var(--cm-accent); outline-offset: -2px; background: #eff9f2; }
+.cm-table .cm-table-b { width: 16%; }
+.cm-cell { border: 0; padding: 7px 9px; text-align: left; background: transparent; color: inherit; width: 100%; min-height: 33px; font: inherit; cursor: text; overflow-wrap: anywhere; }
+.cm-excel .cm-footer { border-top-color: #c3d9cc; }
+.cm-excel .cm-footer .cm-local-label { color: #126748; border-bottom: 2px solid #126748; padding: 4px 8px; font-weight: 650; }
+.cm-page-body { font-size: var(--cm-copy, 14px); animation: cm-page-enter .17s cubic-bezier(.2,.65,.24,1) both; }
+@keyframes cm-page-enter { from { opacity: .70; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+.cm-button { transition: background-color .14s ease, color .14s ease; }
+.cm-tree, .cm-editor-tab, .cm-conversation, .cm-local { display: flex; align-items: center; gap: 8px; }
+.cm-tree { padding-inline: 8px; color: var(--cm-muted); font-size: 12px; }
+.cm-editor-tab { margin: -12px -8px 9px; padding: 5px 11px; border-bottom: 1px solid var(--cm-line); border-inline-end: 1px solid var(--cm-line); background: var(--cm-surface); width: max-content; color: var(--cm-muted); }
+.cm-editor { font-size: var(--cm-copy, 14px); }
+.cm-vscode.cm-root { --cm-bg: #1e1e1e; --cm-surface: #252526; --cm-paper: #1e1e1e; --cm-line: #3a3b3d; --cm-muted: #b2b6bb; }
+.cm-idea.cm-root { --cm-bg: #1f2024; --cm-surface: #2a2d34; --cm-paper: #25272d; --cm-line: #444852; }
+.cm-vscode .cm-footer { background: #105d83; color: white; border: 0; }
+.cm-idea .cm-header { box-shadow: inset 0 2px #5b4b76; }
+.cm-pdf.cm-root { --cm-bg: #5b6067; --cm-surface: #32363c; --cm-text: #edf0f3; --cm-muted: #d0d5dc; --cm-line: #454950; }
+.cm-pdf .cm-paper { color: #1f2630; border: 0; border-radius: 0; min-height: 64vh; }
+.cm-word.cm-root { --cm-bg: #ebedf1; --cm-surface: #f6f8fb; }
+.cm-word .cm-paper { border-radius: 1px; padding: clamp(14px,5vw,56px); min-height: 70vh; }
+.cm-word .cm-content h1 { text-align: center; }
+.cm-ppt .cm-paper { min-height: clamp(200px,56vh,440px); border-radius: 0; background: linear-gradient(160deg,#fff 75%,#f9ede9); }
+.cm-ppt .cm-rail { background: #f3eeec; }
+.cm-thumbnail { display: grid; align-content: center; gap: 3px; border: 1px solid var(--cm-line); background: #fff; width: 100%; min-height: 35px; padding: 5px; }
+.cm-thumbnail > span { height: 2px; width: 83%; background: #bbc4d1; }
+.cm-thumbnail > span:first-child { width: 55%; background: var(--cm-accent); }
+.cm-pdf .cm-thumbnail { aspect-ratio: 1 / 1.05; max-width: 62px; margin-inline: auto; }
+.cm-ppt .cm-thumbnail { aspect-ratio: 16 / 9; }
+.cm-pdf .cm-page-tile, .cm-ppt .cm-page-tile { display: grid; gap: 5px; justify-items: center; }
+.cm-email .cm-rail, .cm-chat .cm-rail { width: clamp(115px, 23vw, 225px); }
+.cm-email .cm-page-tile, .cm-chat .cm-page-tile { display: grid; gap: 3px; }
+.cm-page-tile small { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cm-muted); }
+.cm-email .cm-content { margin: 0; width: 100%; border: 0; min-height: 100%; border-radius: 0; }
+.cm-chat .cm-content { margin-top: 0; padding-top: 0; }
+.cm-conversation { margin-bottom: 16px; border-bottom: 1px solid var(--cm-line); padding-block: 9px; }
+.cm-conversation > span { padding: 7px; display: grid; place-items: center; background: #dcebe8; color: #1a6a5c; border-radius: 7px; }
+.cm-conversation small { display: block; color: var(--cm-muted); font-size: 11px; }
+.cm-chat .cm-paragraph:nth-of-type(even) { margin-inline-start: auto; background: #dceee6; border-radius: 12px 4px 12px 12px; }
+.cm-stickynote.cm-root { --cm-bg: #fff5cf; --cm-surface: #f5d967; --cm-line: #dfc66a; --cm-text: #3a3021; }
+.cm-stickynote .cm-content { width: 100%; margin: 0; background: transparent; border: 0; box-shadow: none; }
+.cm-stickynote .cm-content h1 { font-size: 16px; }
+.cm-stickynote .cm-footer { background: #f9e699; }
+.cm-ticker .cm-page-body { min-width: 100%; }
+@media (max-width: 520px) {
+  .cm-ribbon-sections > span { padding-inline: 4px; }
+  .cm-rail { display: flex; width: clamp(70px,24vw,105px); padding-inline: 4px; }
+  .cm-email .cm-rail, .cm-chat .cm-rail { width: clamp(82px,26vw,110px); }
+  .cm-ppt .cm-content, .cm-word .cm-content { width: calc(100% - 12px); }
+}
+@media (max-width: 310px) {
+  .cm-tools { padding-inline: 4px; gap: 2px; }
+  .cm-tools .cm-ribbon-sections > :nth-child(2) { display: none; }
+  .cm-table .cm-table-b { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cm-page-body { animation: none; }
+  .cm-button { transition: none; }
+}
+
+.cm-zoom { font-variant-numeric: tabular-nums; white-space: nowrap; }
